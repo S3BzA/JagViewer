@@ -1,0 +1,6 @@
+# Build output
+/target/
+/dist/
+
+# Scanned Haynes manual: copyrighted and large
+/Jaguar-Saloons-*.pdf
