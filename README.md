@@ -12,11 +12,27 @@ Windows 10 or 11 PC. It needs a graphics driver with OpenGL 3.3.
 - **Find a part:** type in the search box and press Enter. Everyday and American names work too.
 - **Name a part:** click it. Click again on the same spot for the part behind, or right click for a list.
 - **Follow the wiring:** pick a circuit on the right, or open the Wiring page.
+- **Make more room:** hide or show the side panels with the buttons in the top corners, or press L and R.
 - **Track the restoration:** set each part to Removed, On order, Refurbished or Fitted, and add notes.
   "Colour by progress" shows it on the car.
 
-Progress is saved in `Documents\Jaguar Mk1 Restoration\progress.json`, with the previous
-save kept beside it. Copy that folder to back it up or move it to another PC.
+## Making it yours
+
+The first run asks for the car's name, registration, year, owner and paint, and a folder for its
+records. The 3D car is drawn in that paint. All of it can be changed under Preferences (Ctrl and comma):
+
+- **Your car:** the same details, plus chassis, engine, body and gearbox numbers.
+- **Appearance:** dark or light, text size, and the highlight colour in lists.
+- **Files:** move the car to another folder, open a different car, or set up a second one.
+
+Each car is one folder holding `progress.json`, with the previous save kept beside it. The usual
+folder is `Documents\Jaguar Mk1 Restoration`. Moving copies the files and leaves the old ones in place.
+If the file has been changed on another PC sharing the folder, both sets of changes are combined;
+where both changed the same thing, the PC that saves last wins.
+
+Appearance and the choice of folder belong to the PC, in `%APPDATA%\JagViewer\settings.json`.
+
+Paint names are ones Jaguar used in the late 1950s. The shades are matched by eye.
 
 ## How far to trust it
 
@@ -35,10 +51,12 @@ save kept beside it. Copy that folder to back it up or move it to another PC.
 This needs Rust and, from the Visual Studio Installer, "Desktop development with C++"
 including a Windows SDK.
 
-`docs/guide.html` is the source of the PDF guide: print it to PDF from Edge or Chrome.
+`docs/guide.html` is the source of the PDF guide, and `docs/devlog.html` of the development log, which
+tells how the parts list and model were built. Print them to PDF from Edge or Chrome.
 The finished exe, the shared zip and the scanned Haynes manual are not in the repository.
 
-The parts are in `src/parts`: one entry per part in `body.rs`, `engine.rs`, `running.rs`
+Setup is in `src/app/setup.rs`, Preferences in `src/app/prefs.rs`, colours in `src/theme.rs` and
+saving in `src/store.rs`. The parts are in `src/parts`: one entry per part in `body.rs`, `engine.rs`, `running.rs`
 and `electrical.rs`, the joins in `links.rs`, and the wires in `wiring.rs`.
 `src/script.rs` replays clicks and typing for checking the program. Set `JAGUAR_DATA_DIR`
-to keep test progress away from the real file.
+to keep test progress and settings away from the real ones.

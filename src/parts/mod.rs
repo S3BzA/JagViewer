@@ -3,6 +3,7 @@
 pub mod body;
 pub mod electrical;
 pub mod engine;
+pub mod leaper;
 pub mod links;
 pub mod running;
 pub mod wiring;

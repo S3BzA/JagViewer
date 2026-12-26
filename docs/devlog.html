@@ -1,0 +1,152 @@
+<!DOCTYPE html><html lang="en-GB"><head><meta charset="utf-8"><title>JagViewer development log</title><style>
+@page{size:A4;margin:17mm 18mm 18mm;@bottom-right{content:counter(page);font:9pt "Segoe UI",sans-serif;color:#55625c}@bottom-left{content:"JagViewer development log";font:9pt "Segoe UI",sans-serif;color:#55625c}}
+*{box-sizing:border-box}
+body{margin:0;font:10.5pt/1.5 "Segoe UI",sans-serif;color:#1c2421}
+h1,h2,h3{font-family:Bahnschrift,"Segoe UI",sans-serif;font-weight:600;line-height:1.2;margin:0;break-after:avoid}
+h1{font-size:30pt}
+h2{font-size:17pt;margin:9mm 0 2.5mm;color:#214238}
+h3{font-size:11.5pt;margin:4.5mm 0 1mm}
+.sub{font-size:12.5pt;color:#55625c;margin:1mm 0 5mm}
+p{margin:0 0 2.6mm;orphans:3;widows:3}
+a{color:#214238}
+img{display:block;width:100%;border-radius:1.5mm}
+figure{margin:4mm 0 5mm;break-inside:avoid}
+figcaption{font-size:9pt;line-height:1.4;color:#55625c;margin-top:1.5mm}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:4mm}
+ul,ol{margin:0 0 3mm;padding-left:5.5mm} li{margin-bottom:1.2mm}
+table{width:100%;border-collapse:collapse;margin:3mm 0 4mm;font-size:9.8pt;line-height:1.4;break-inside:avoid}
+.lead{break-after:avoid}
+th{text-align:left;font-weight:600;border-bottom:.4mm solid #214238;padding:1.2mm 3mm 1.2mm 0;vertical-align:bottom}
+td{padding:1.4mm 3mm 1.4mm 0;border-bottom:.25mm solid #d5dbd7;vertical-align:top}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;padding-right:6mm;white-space:nowrap}
+thead{display:table-header-group} tr{break-inside:avoid}
+.code{break-inside:avoid;background:#eef2ef;border-radius:1.5mm;padding:3.5mm 4.5mm 3mm;margin:4mm 0 5mm;font-size:9.8pt;line-height:1.45}
+.code h3{margin-top:0;color:#214238}
+.code p:last-child{margin-bottom:0}
+pre{font:8.6pt/1.45 Consolas,monospace;margin:2mm 0;white-space:pre-wrap}
+code{font:9pt Consolas,monospace}
+</style></head><body>
+<h1>How JagViewer was built</h1>
+<p class="sub">A development log and walkthrough</p>
+<figure style="margin-top:0"><img src="devlog/cover.jpg"><figcaption>The finished car in see-through view. Each colour is a different system, such as the engine, brakes or steering.</figcaption></figure>
+<p>JagViewer is a Windows program that shows a Mk 1 Jaguar 3.4 litre as a 3D wireframe. You can click a part to get its name, search for a part to see where it goes, and follow the wiring from one end of the car to the other. It was made to help with a restoration.</p>
+<p>It holds <b>366 parts</b>, <b>517 joins</b> between them and <b>110 wires</b> in 17 circuits.</p>
+<p><b>Who did what.</b> I had the idea, supplied the workshop manual, chose what the program should do and decided what to fix or add next. Claude, the AI made by Anthropic, read the manual, worked out the parts and their shapes, and wrote the code and the tests. This log was also drafted by Claude, from the code and the record of our session.</p>
+<p>You do not need to know any programming to read it. The shaded boxes go into the code and can be skipped.</p>
+
+<h2>1. Deciding what to build</h2>
+<p>I asked for a native Windows program, written in Rust, that could do four things: search for a part, name a part by clicking it, list every part, and show the car from different sides. I also asked Claude to check anything that was unclear before starting.</p>
+<p class="lead">It came back with four questions. The answers shaped everything that followed.</p>
+<table><thead><tr><th style="width:42%">Question</th><th>Answer</th></tr></thead>
+<tr><td>The manual in the folder stopped after 31 pages. Could I get the rest?</td><td>Yes. I added the whole manual, including the wiring diagram.</td></tr>
+<tr><td>How is the car equipped?</td><td>Overdrive, disc brakes and wire wheels. Claude assumed right-hand drive and a manual gearbox.</td></tr>
+<tr><td>How much detail?</td><td>The whole car, main parts only. The right part in the right place, with a simple shape.</td></tr>
+<tr><td>Reference only, or progress tracking too?</td><td>Both. Each part can be marked as removed, on order, refurbished or fitted.</td></tr></table>
+<p>The first working version was ready about 50 minutes after that request.</p>
+
+<h2>2. Building the parts list</h2>
+<p>The list comes from the Haynes manual for the Jaguar saloons. The pages are scanned pictures, so there was no text to copy or search. Claude had to look at the pages as images and read them by eye.</p>
+<p>The most useful pages were the exploded drawings, where every piece has a number and a key. The chapters then added what each part does, how it comes off, and figures such as torque settings.</p>
+<h3>What counts as a part</h3>
+<p>The rule was one entry for each thing you would take off, replace or order as a unit. Nuts, bolts and washers were left out. A set of identical pieces is one entry with a quantity, so the six pistons are listed once.</p>
+<h3>What each entry holds</h3>
+<ul><li>A name, and the system it belongs to.</li><li>The figure and page in the manual. All but three have one. The radiator badge, bonnet mascot and interior mirror are not covered.</li><li>A short note on what it is, and often a tip for removing or fitting it.</li><li>A 3D shape, in its place on the car.</li><li>A mark if the position is a best guess. 51 of the 366 entries have this.</li></ul>
+<h3>The full count</h3>
+<table><thead><tr><th>System</th><th class="n">Parts</th><th>System</th><th class="n">Parts</th><th>System</th><th class="n">Parts</th></tr></thead>
+<tr><td>Body panels</td><td class="n">27</td><td>Engine</td><td class="n">46</td><td>Suspension</td><td class="n">35</td></tr>
+<tr><td>Underframe</td><td class="n">16</td><td>Cooling and heater</td><td class="n">19</td><td>Steering</td><td class="n">12</td></tr>
+<tr><td>Glass</td><td class="n">9</td><td>Fuel and air</td><td class="n">16</td><td>Brakes</td><td class="n">35</td></tr>
+<tr><td>Brightwork and trim</td><td class="n">16</td><td>Exhaust</td><td class="n">6</td><td>Wheels and tyres</td><td class="n">15</td></tr>
+<tr><td>Interior</td><td class="n">27</td><td>Clutch, gearbox, axle</td><td class="n">20</td><td>Electrical</td><td class="n">67</td></tr></table>
+<p>Many parts come in pairs, one on each side. For those, only the right-hand one was made. The program mirrors it to make the left. There are 74 pairs like this.</p>
+
+<h2>3. Giving every part a shape and a place</h2>
+<p>We had no ready-made 3D model to work from, so every shape was built from scratch. The first step was a set of measurements that everything else could hang from. The centre of the front axle line is zero. From there, every point on the car is so many millimetres forward or back, up, and to the side.</p>
+<p class="lead">Positions came from four places:</p>
+<ol><li>Published sizes, such as the length, width, height and wheelbase.</li><li>Dimensions printed in the manual.</li><li>Distances scaled from the drawings in the manual.</li><li>Judgement, from how the parts must fit around each other. These are marked as estimated.</li></ol>
+<h3>Mechanical parts</h3>
+<p>Most of these are a few simple shapes put together. A pulley is a turned disc. A hose is a tube that follows a curve. The cylinder head is a block with the right outline. This is enough to recognise a part and see where it sits.</p>
+<h3>The body</h3>
+<p>The body curves in every direction, so simple shapes do not work. It is described as 18 slices from nose to tail, a bit like a loaf of bread. Each slice has eight points from the bottom edge up to the centre line. The program draws a smooth skin between them, then cuts that skin into wings, doors, bonnet and boot lid.</p>
+<figure><img src="devlog/slices.svg"><figcaption>The 18 slices that make the lower body, drawn from the real numbers in the program and spread out so they can be seen. The red dots are the eight points on each slice. The roof has its own, smaller set.</figcaption></figure>
+<h3>Putting the car together</h3>
+<p>With every part measured from the same zero point, nothing needs to be moved into place by hand. Each part appears where it belongs, and the car fills up one system at a time.</p>
+<figure><div class="two"><img src="devlog/stage1.jpg"><img src="devlog/stage2.jpg"><img src="devlog/stage3.jpg"><img src="devlog/stage4.jpg"></div><figcaption>Top: the underframe, then the wheels, brakes, suspension and steering. Bottom: the engine, cooling, fuel, exhaust and gearbox, then the finished car.</figcaption></figure>
+<div class="code"><h3>For programmers: one part</h3>
+<p>This is the whole entry for the crankshaft pulley.</p>
+<pre>car.add(e, p("crank_pulley", "Crankshaft pulley", "Fig 1.12 (38)", 38,
+    "Drives the fan, water pump and dynamo with one belt.",
+    Mesh::lathe(v(302., CRANK_Y, 0.), Vec3::X,
+        &amp;[(0., 72.), (8., 60.), (16., 72.), (20., 30.)])));</pre>
+<p>It gives an ID, a name, the figure and page, a note and a shape. <code>lathe</code> spins a profile around an axis, here starting 302 mm ahead of the front axle at crankshaft height. Each pair is a distance along the axis and a radius, so the 72, 60, 72 makes the V for the belt. Each shape produces triangles for solid surfaces and clicking, plus separate lines for the wireframe.</p></div>
+
+<h2>4. Stitching the parts together</h2>
+<p>A pile of parts in the right places is still only a picture. To be useful, the program has to know what is attached to what. That is a second list, of joins. Each one names two parts and says how they are connected.</p>
+<table><thead><tr><th>How they are joined</th><th class="n">Joins</th><th>Example</th></tr></thead>
+<tr><td>Fixed to</td><td class="n">367</td><td>The cylinder head to its gasket, and the gasket to the block</td></tr>
+<tr><td>Drives or driven by</td><td class="n">51</td><td>The fan pulley and the water pump</td></tr>
+<tr><td>Cable or linkage</td><td class="n">34</td><td>A window winder and its glass</td></tr>
+<tr><td>Pipes and hoses</td><td class="n">65</td><td>Coolant 15, brake or clutch fluid 15, air or exhaust 14, oil 9, fuel 9, vacuum 3</td></tr></table>
+<p>When you click a part, the program looks through this list and lights up everything on the other end. Clicking the water pump shows the timing cover it bolts to, the pulley that turns it, and the block and hoses it feeds.</p>
+<figure><img src="devlog/pump.jpg"><figcaption>The water pump in orange, with the parts it joins in gold. The panel on the right groups them by the type of join.</figcaption></figure>
+<p>Automatic tests check this list. Every part must be joined or wired to something, and two joined parts must be close to each other. If a part is in the wrong place, the join shows it.</p>
+<div class="code"><h3>For programmers: joins</h3>
+<pre>car.link(Fixed, &amp;[
+    ("bonnet", "scuttle"), ("front_door", "a_post"),
+    ("front_wing", "inner_wing"), ...</pre>
+<p>IDs are checked when the program starts, so a spelling mistake stops it at once. If a name belongs to a pair, the join is made on both sides. The line for <code>front_wing</code> makes two joins, right to right and left to left.</p></div>
+
+<h2>5. The wiring</h2>
+<p>The manual has a wiring diagram made for the 2.4 and 3.4 Mk 1 (Fig 10.50, page 213). Claude enlarged it one section at a time and copied each wire by eye: where it starts, where it ends, its colour and any terminal markings.</p>
+<table><thead><tr><th>From</th><th>To</th><th>Code</th><th>Colour</th></tr></thead>
+<tr><td>Dynamo, terminal D</td><td>Control box, terminal D</td><td>Y</td><td>Yellow</td></tr>
+<tr><td>Dynamo, terminal F</td><td>Control box, terminal F</td><td>YG</td><td>Yellow with a green tracer</td></tr>
+<tr><td>Ignition switch</td><td>Fuse box, terminal A3</td><td>W</td><td>White</td></tr></table>
+<p>The diagram shows what connects to what, but not where the wires run. That came from a second drawing of the wiring harness (Fig 10.54, page 217). It became a small road map with 36 junctions and 37 stretches between them. Each long wire takes the shortest way along those roads.</p>
+<figure><img src="devlog/harness.svg"><figcaption>The harness seen from above, with the front of the car on the left. The red line is the way from the steering column to the right tail lamp: along the dash, down the door post, back along the sill, then up over the wheel arch.</figcaption></figure>
+<figure><img src="devlog/flashers.jpg"><figcaption>The flasher circuit in its original colours. A dashed line is a wire with a tracer colour.</figcaption></figure>
+<h3>Checking it again</h3>
+<p>I then asked Claude to recheck every wire against the diagram. Four of the 108 wires were wrong and two earths were missing. All six were fixed, which is why there are now 110.</p>
+<p>Three of the four were the same misunderstanding. The dynamo, control box and starter solenoid were shown with black earth cables. The key to the diagram says that an earth printed with no letter goes through the fixing bolts, so there is no cable to look for.</p>
+<p>A few things could not be settled. One terminal on the overdrive relay is unreadable in the scan. The spark plug and coil leads are not on the diagram at all, and the program says so.</p>
+
+<h2>6. Turning it into a program</h2>
+<p>The parts, joins and wires are fixed lists inside the program. Everything else is a way of looking at them.</p>
+<ul><li><b>Clicking a part.</b> The program draws an imaginary line from your eye through the mouse pointer and finds what it hits first. Click again and it gives you the next part behind.</li><li><b>Searching.</b> Everyday and American words work too. Typing "hood" finds the bonnet and "generator" finds the dynamo.</li><li><b>Tracking.</b> Progress and notes are saved in a small file in your Documents folder, or another folder you choose. The previous save is kept as a backup.</li><li><b>Making it yours.</b> Version 1.1 added a setup screen where you name your Jaguar and choose its paint.</li></ul>
+<div class="code"><h3>For programmers: the tools</h3>
+<p>About 6,500 lines of Rust. The windows and buttons use egui, and the car is drawn with OpenGL 3.3 through glow. All shapes are sent to the graphics card once. A small texture then says how each part should look, so selecting something only changes a few numbers. The result is one exe of about 8 MB with nothing to install.</p></div>
+
+<h2>7. What went wrong</h2>
+<p>Plenty. Most of it was caught by automatic tests or by looking at screenshots of the real program.</p>
+<table style="break-inside:auto"><thead><tr><th style="width:36%">Problem</th><th style="width:30%">How it was found</th><th>What was done</th></tr></thead>
+<tr><td>The car was 65 mm too long.</td><td>A test compares its size with the published one.</td><td>Corrected. The length is now within 3 mm.</td></tr>
+<tr><td>15 joins had a gap between the parts. The front door posts stopped 638 mm short of the sills.</td><td>A test measures the gap at each join.</td><td>Parts were moved or reshaped until they met.</td></tr>
+<tr><td>Some manual page numbers were wrong. They had been written from memory.</td><td>Claude checked them against the pages.</td><td>Corrected.</td></tr>
+<tr><td>There was an open gap on each side of the grille, and the slats were hidden.</td><td>The first screenshots.</td><td>The nose was reshaped.</td></tr>
+<tr><td>The bonnet, boot, doors and windows had gaps at their edges. A few parts poked through the body, and the wipers were behind the glass.</td><td>The pictures for this log, then a check of every window.</td><td>The edges were given turned-in lips and the parts were moved inside. Tests now look along the joins.</td></tr>
+<tr><td>Searching "distributor" found its drive shaft first. "Transmission tunnel" found nothing.</td><td>Trying it, then a test that searches for every part by name.</td><td>Exact names now come first, and both the typed word and its synonym are tried.</td></tr>
+<tr><td>Claude thought an early trial build had worked. It had not.</td><td>The full build failed.</td><td>This computer had no Windows SDK. Claude found a way around it and corrected its own notes.</td></tr></table>
+<figure><div class="two"><img src="devlog/early.jpg"><img src="devlog/after.jpg"></div><figcaption>One of the first screenshots, with the radiator showing through the gap beside the grille, and the same view today.</figcaption></figure>
+<p>There were 15 tests in the first version. There are now 29, and they all have to pass before a new version is packed.</p>
+
+<h2>8. The leaping jaguar</h2>
+<p>The bonnet mascot started as a bent tube. I wanted the real leaping jaguar.</p>
+<p>We first looked for an existing 3D model. There was a good one with a free licence, but the website does not allow automated downloads and refused Claude's request. I decided we should sculpt our own.</p>
+<p>It is made of about 40 rounded shapes for the muscles, bones, paws, jaw and teeth. The program melts them into one smooth skin, so the legs flow into the body the way they do in cast metal. Only one side is described and the other is its reflection. It was shaped by eye from photographs, at the 198 mm length given for an original.</p>
+<figure><div class="two"><img src="devlog/tube.jpg"><img src="devlog/leaper.jpg"></div><figcaption>Before and after.</figcaption></figure>
+
+<h2>9. How far to trust it</h2>
+<ul><li>It is a guide to what goes where. The shapes are simplified, so do not measure from it.</li><li>Parts marked "Position estimated" are a best guess.</li><li>The wiring was copied and then rechecked, but both times by Claude from the same diagram. The routes are approximate. Test every wire on the car before connecting it, as it may have been rewired.</li><li>The car is 12 volt with <b>positive earth</b>.</li></ul>
+
+<h2>10. Versions</h2>
+<table><thead><tr><th style="width:26%">Version</th><th>What changed</th></tr></thead>
+<tr><td>First build</td><td>The whole car, search, inventory, views, wiring and progress tracking. 366 parts and 108 wires.</td></tr>
+<tr><td>1.0</td><td>Wiring rechecked and corrected to 110 wires. Named JagViewer. PDF guide added.</td></tr>
+<tr><td>1.1</td><td>Setup screen and preferences, so the car can be given a name and paint. Records can live in a shared folder. The leaping jaguar.</td></tr>
+<tr><td>1.2</td><td>Gaps around the bonnet, boot, doors and windows closed. Wipers moved to the outside of the glass. Side panels that can be hidden.</td></tr></table>
+<h3>Sources</h3>
+<ul><li>The Haynes workshop manual for the Jaguar saloons. It is copyrighted, so none of its pages or drawings are shown here or included with the program.</li>
+<li>Overall sizes: <a href="https://jec.org.uk/models/compact-jaguar-saloons/mk-1">Jaguar Enthusiasts' Club</a> and <a href="https://en.wikipedia.org/wiki/Jaguar_Mark_1">Wikipedia</a>.</li>
+<li>Mascot: <a href="https://www.flickr.com/photos/cdevers/3381671344">a photograph on a Mark 1</a> and <a href="https://sportantiques.co.uk/motoring-aviation-and-transport/automobilia/classic-jaguar-car-mascot">views of an original</a>.</li></ul>
+<p style="font-size:9pt;color:#55625c">Jaguar and the leaping jaguar are trademarks of their owner. JagViewer is a private project and is not connected with Jaguar, Haynes or Anthropic.</p>
+</body></html>

@@ -4,6 +4,7 @@
 use crate::model::Car;
 use eframe::glow::{self, HasContext};
 use glam::{Mat4, Vec3};
+use serde::{Deserialize, Serialize};
 
 /// How one part or wire should look this frame.
 #[derive(Clone, Copy, Default)]
@@ -20,7 +21,7 @@ pub struct Look {
     pub tracer: Option<[f32; 3]>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Display {
     SeeThrough,
     Outline,
@@ -32,6 +33,11 @@ pub struct Frame {
     pub eye: Vec3,
     pub display: Display,
     pub background: [f32; 3],
+    /// Colour that solid surfaces fall away to, and how strongly their own colour shows.
+    pub shade: [f32; 3],
+    pub gain: f32,
+    /// Edging that keeps wires apart from what is behind them.
+    pub halo: [f32; 3],
     pub pixels_per_point: f32,
 }
 
@@ -116,7 +122,7 @@ void main() {
 
 const FILL_FS: &str = r#"#version 330 core
 in vec3 world; flat in vec4 fill;
-uniform int top; uniform int solid; uniform vec3 eye; uniform vec3 background;
+uniform int top; uniform int solid; uniform vec3 eye; uniform vec3 background; uniform vec3 shade; uniform float gain;
 out vec4 frag;
 void main() {
     vec3 n = normalize(cross(dFdx(world), dFdy(world)));
@@ -125,7 +131,7 @@ void main() {
     if (top == 1) { float a = fill.a * (0.55 + 0.45 * (1.0 - d)); frag = vec4(fill.rgb * a, a); return; }
     if (solid == 0) { frag = vec4(background, 1.0); return; }
     float light = 0.22 + 0.5 * d + 0.28 * abs(n.y);
-    frag = vec4(mix(background, fill.rgb, 0.12 + 0.55 * light), 1.0);
+    frag = vec4(mix(shade, fill.rgb, 0.12 + gain * light), 1.0);
 }"#;
 
 fn bytes(v: &[f32]) -> &[u8] {
@@ -243,6 +249,8 @@ impl Renderer {
             gl.uniform_1_i32(at(p, "solid").as_ref(), (f.display == Display::Solid) as i32);
             gl.uniform_3_f32_slice(at(p, "eye").as_ref(), &f.eye.to_array());
             gl.uniform_3_f32_slice(at(p, "background").as_ref(), &f.background);
+            gl.uniform_3_f32_slice(at(p, "shade").as_ref(), &f.shade);
+            gl.uniform_1_f32(at(p, "gain").as_ref(), f.gain);
             let p = self.lines;
             gl.use_program(Some(p));
             gl.uniform_matrix_4_f32_slice(at(p, "mvp").as_ref(), false, &f.mvp.to_cols_array());
@@ -262,7 +270,7 @@ impl Renderer {
                 gl.use_program(Some(self.lines));
                 gl.uniform_1_i32(at(self.lines, "top").as_ref(), top);
                 gl.uniform_1_f32(at(self.lines, "halo").as_ref(), halo);
-                gl.uniform_3_f32(at(self.lines, "halo_colour").as_ref(), 0.86, 0.85, 0.78);
+                gl.uniform_3_f32_slice(at(self.lines, "halo_colour").as_ref(), &f.halo);
                 gl.bind_vertex_array(Some(self.line_vao));
                 // Instance ranges start at `from` by moving the attribute pointers.
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.line_buffer));

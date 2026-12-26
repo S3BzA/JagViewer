@@ -3,6 +3,7 @@
 //! overall dimensions (length 180.75 in, width 66.75 in, height 57.5 in).
 
 use super::{HUB_Y, REAR_AXLE};
+use super::leaper::leaper;
 use crate::mesh::{Mesh, table, v};
 use crate::model::{Car, System::*, p};
 use glam::Vec3;
@@ -57,12 +58,26 @@ pub fn hull(x: f32, s: f32) -> Vec3 {
     v(x, cr(a.1, b.1, d.1, e.1), cr(a.0, b.0, d.0, e.0))
 }
 
-fn roof(x: f32, s: f32) -> Vec3 {
+pub fn roof(x: f32, s: f32) -> Vec3 {
     let c = table(ROOF, x);
     let (a, b, d) = (c[0], c[1], c[2]);
     // Quadratic through the three points, flat at the centreline.
     let q = |a: f32, b: f32, d: f32| a * (1. - s) * (1. - 2. * s) + b * 4. * s * (1. - s) + d * s * (2. * s - 1.);
     v(x, q(a.1, b.1, d.1), q(a.0, b.0, d.0))
+}
+
+/// Height of the outer skin above a point under the bonnet, `z` from the centreline. None if
+/// the point is outside it.
+pub fn skin_over(x: f32, z: f32) -> Option<f32> {
+    let (mut lo, mut hi) = (4., 7.);
+    if z.abs() > hull(x, lo).z {
+        return None;
+    }
+    for _ in 0..18 {
+        let m = (lo + hi) * 0.5;
+        if hull(x, m).z > z.abs() { lo = m } else { hi = m }
+    }
+    Some(hull(x, lo).y)
 }
 
 /// Section position on the flank where the hull reaches height `y`.
@@ -93,6 +108,65 @@ fn panel(x0: f32, x1: f32, nu: usize, nv: usize, s0: impl Fn(f32) -> f32, s1: im
     })
 }
 
+/// The turned-in lip along the top of a wing that the bonnet or boot lid closes on. Solid
+/// only: the join itself is already drawn by the panels either side.
+fn lip(x0: f32, x1: f32, nu: usize) -> Mesh {
+    let m = Mesh::patch(nu, 1, |a, t| {
+        let q = hull(lerp(x0, x1, a), lerp(4.96, 5.3, t));
+        v(q.x, q.y - lerp(0.5, 9., t), q.z)
+    });
+    Mesh { lines: vec![], ..m }
+}
+
+/// The step behind an upright door join, just inside the skin. Solid only, like `lip`.
+fn jamb(x0: f32, x1: f32, s0: impl Fn(f32) -> f32) -> Mesh {
+    let m = Mesh::patch(1, 6, |a, t| {
+        let x = lerp(x0, x1, a);
+        hull(x, lerp(s0(x), 5., t)) - v(0., 0., 4.)
+    });
+    Mesh { lines: vec![], ..m }
+}
+
+/// The rolled edge round a wheel opening centred at `cx`, just inside the skin.
+fn wheel_lip(cx: f32, r0: f32, r1: f32) -> Mesh {
+    let m = Mesh::patch(14, 2, |a, t| {
+        // Up from the sill, over the wheel and down again.
+        let (leg, r) = (0.1, lerp(r0, r1, t));
+        let (x, y) = if a < leg {
+            (r, HUB_Y - 60. * (1. - a / leg))
+        } else if a > 1. - leg {
+            (-r, HUB_Y - 60. * (1. - (1. - a) / leg))
+        } else {
+            let th = std::f32::consts::PI * (a - leg) / (1. - 2. * leg);
+            (r * th.cos(), HUB_Y + r * th.sin())
+        };
+        hull(cx + x, at_height(cx + x, y)) - v(0., 0., 4.)
+    });
+    Mesh { lines: vec![], ..m }
+}
+
+/// The ledge along the top of a door that the window glass rises through. Solid only.
+fn ledge(x0: f32, x1: f32) -> Mesh {
+    let m = Mesh::patch(8, 1, |a, t| hull(lerp(x0, x1, a), 5.) + v(0., 20., -18.) * t);
+    Mesh { lines: vec![], ..m }
+}
+
+/// The roof turned down along the cant rail, behind the tops of the side windows. Solid only.
+fn cant_lip() -> Mesh {
+    let m = Mesh::patch(18, 1, |a, t| roof(lerp(-1090., -2575., a), 0.) - v(0., 24., 11.) * t);
+    Mesh { lines: vec![], ..m }
+}
+
+/// Solid-only strip on the right-hand side, from the edge of a panel to the edge of the
+/// windscreen or rear window it surrounds. `half` is half the width of the glass there.
+fn surround(from: impl Fn(f32) -> Vec3, half: f32, to: impl Fn(f32) -> Vec3) -> Mesh {
+    let m = Mesh::patch(8, 1, |a, t| {
+        let q = from(a);
+        q.lerp(to(0.5 + 0.5 * (q.z / half).min(1.)), t)
+    });
+    Mesh { lines: vec![], ..m }
+}
+
 fn both(m: Mesh) -> Mesh {
     m.clone() + m.mirror()
 }
@@ -118,23 +192,45 @@ fn grille_edge(y: f32, out: f32) -> Vec3 {
 }
 
 /// Rear window: `a` runs left to right, `t` bottom to top.
-fn rear_glass(a: f32, t: f32) -> Vec3 {
+pub fn rear_glass(a: f32, t: f32) -> Vec3 {
     let s = lerp(-1., 1., a);
     let bow = 1. - s * s;
     v(-2820. - 28. * bow, 1072. + 10. * bow, 430. * s).lerp(v(-2590. - 18. * bow, 1262. + 34. * bow, 400. * s), t)
+}
+
+/// Windscreen: `a` runs left to right, `t` bottom to top.
+pub fn screen(a: f32, t: f32) -> Vec3 {
+    let s = lerp(-1., 1., a);
+    let bow = 1. - s * s;
+    v(-772. + 60. * bow, 992. + 60. * bow, 690. * s).lerp(v(-1088. + 40. * bow, 1328. + 45. * bow, 512. * s), t)
+}
+
+/// Back edge of the scuttle, following the foot of the windscreen.
+fn scuttle_edge(t: f32) -> Vec3 {
+    let s = lerp(5., 7., t);
+    let foot = screen(0.5 + 0.5 * (hull(-730., s).z / 690.).min(1.), 0.);
+    hull(foot.x.max(-745.), s)
 }
 
 fn outer(car: &mut Car) {
     let b = Body;
     car.add(b, p("bonnet", "Bonnet", "Fig 12.1, section 23", 258,
         "Hinged at the rear, with the catch at the front. Mark the hinge positions first, then undo the two setscrews at each hinge with a helper taking the weight.",
-        both(panel(655., -640., 8, 3, |_| 5.03, |_| 7.))));
+        both(panel(655., -640., 8, 3, |_| 5.03, |_| 7.)
+            // Front edge, turned down behind the grille shell.
+            + Mesh { lines: vec![], ..Mesh::patch(1, 3, |a, t| {
+                let q = hull(655., lerp(4.97, 7., t));
+                v(lerp(655., 641., a), lerp(q.y, 830., a), q.z)
+            }) })));
     car.add(b, p("scuttle", "Scuttle panel", "Fig 12.1", 258,
         "Panel between the bonnet and windscreen, carrying the wiper wheelboxes and the fresh-air vent.",
-        both(panel(-645., -745., 1, 3, |_| 5.03, |_| 7.))));
+        both(Mesh::patch(1, 6, |a, t| hull(lerp(-645., scuttle_edge(t).x, a), lerp(5.03, 7., t)))
+            + surround(scuttle_edge, 690., |a| screen(a, 0.))
+            // The step the back edge of the bonnet closes on.
+            + { let m = Mesh::patch(1, 8, |a, t| hull(lerp(-625., -660., a), lerp(5., 7., t)) - v(0., 5., 0.)); Mesh { lines: vec![], ..m } })));
     car.add(b, p("scuttle_vent", "Scuttle ventilator", "Ch 10, section 34", 209,
         "Opening fresh-air flap. Its lever knob comes off before the dash casing can be lowered.",
-        Mesh::patch(1, 2, |a, t| { let q = hull(lerp(-665., -725., a), 7.); v(q.x, q.y + 6., lerp(-130., 130., t)) })).est());
+        Mesh::patch(1, 2, |a, t| { let q = hull(lerp(-652., -696., a), 7.); v(q.x, q.y + 6., lerp(-130., 130., t)) })).est());
     car.pair(b, p("front_wing", "Front wing", "Fig 12.1", 258,
         "Outer front wing, from the headlamp nacelle back to the front door. Carries the sidelamp, headlamp and flasher.",
         panel(705., -725., 13, 5, |x| arch(x, 0., 372.), |_| 5.)
@@ -142,16 +238,19 @@ fn outer(car: &mut Car) {
             + Mesh::patch(2, 6, |a, t| {
                 let edge = if t < 0.8 { hull(705., lerp(0.6, 5., t / 0.8)) } else { hull(lerp(705., 657., (t - 0.8) * 5.), 5.) };
                 edge.lerp(grille_edge(edge.y, 3.), a)
-            })));
+            })
+            + lip(658., -725., 13) + wheel_lip(0., 370., 412.)));
     car.pair(b, p("front_door", "Front door", "Fig 12.1, section 9", 258,
         "Mark the hinge positions, then undo the six bolts holding the hinges to the door. The check strap has a split pin and clevis pin.",
-        panel(-738., -1652., 5, 5, |_| 0.35, |_| 5.)));
+        panel(-738., -1652., 5, 5, |_| 0.35, |_| 5.) + ledge(-738., -1660.)));
     car.pair(b, p("rear_door", "Rear door", "Fig 12.1, section 10", 258,
         "Trim comes off first: three bolts hold the bottom hinge and four cross-headed screws the top one.",
-        panel(-1666., -2440., 5, 5, |x| arch(x, REAR_AXLE, 420.).max(0.35), |_| 5.)));
+        panel(-1666., -2440., 5, 5, |x| arch(x, REAR_AXLE, 420.).max(0.35), |_| 5.) + ledge(-1658., -2440.)));
     car.pair(b, p("rear_wing", "Rear wing", "Fig 12.1", 258,
         "Rear quarter from the back door to the tail lamp.",
-        panel(-2448., -3640., 10, 5, |x| arch(x, REAR_AXLE, 372.), |_| 5.)));
+        panel(-2448., -3640., 10, 5, |x| arch(x, REAR_AXLE, 372.), |_| 5.) + lip(-2835., -3640., 9)
+            // Reaching behind the wheel cover.
+            + wheel_lip(REAR_AXLE, 350., 450.) + jamb(-2426., -2462., |x| arch(x, REAR_AXLE, 380.))));
     car.pair(b, p("rear_spat", "Rear wheel cover (nave plate)", "Ch 12, section 36", 273,
         "Cut-away spat over the rear wheel. Open the back door, undo two quick-release fasteners, lower it, then pull it forward off its rear peg.",
         Mesh::patch(6, 2, |a, t| {
@@ -173,10 +272,14 @@ fn outer(car: &mut Car) {
     car.add(b, p("tonneau_panel", "Rear parcel shelf panel", "Fig 12.2", 258,
         "Between the rear window and the boot opening.",
         both(panel(-2835., -2875., 1, 3, |_| 5.03, |_| 7.)
-            + Mesh::patch(3, 1, |a, t| hull(-2840., lerp(7., 5.03, a)).lerp(rear_glass(lerp(0.5, 1., a), 0.), t)))));
+            + Mesh::patch(3, 1, |a, t| hull(-2840., lerp(7., 5.03, a)).lerp(rear_glass(lerp(0.5, 1., a), 0.), t))
+            // The step the front edge of the boot lid closes on.
+            + { let m = Mesh::patch(1, 8, |a, t| hull(lerp(-2860., -2900., a), lerp(5., 7., t)) - v(0., 5., 0.)); Mesh { lines: vec![], ..m } })));
     car.add(b, p("roof", "Roof panel", "Fig 12.1", 258,
         "Single pressing from the windscreen header to the rear window, welded to the cant rails.",
-        both(Mesh::patch(9, 3, |a, t| roof(lerp(-1090., -2575., a), t)))));
+        both(Mesh::patch(9, 3, |a, t| roof(lerp(-1090., -2575., a), t)) + cant_lip()
+            + surround(|a| roof(-1090., a), 512., |a| screen(a, 1.))
+            + surround(|a| roof(-2575., a), 400., |a| rear_glass(a, 1.)))));
     car.pair(b, p("rear_quarter", "Rear roof quarter", "Fig 12.1", 258,
         "The thick rear pillar that tells a Mk 1 from a Mk 2.",
         Mesh::patch(4, 3, |a, t| {
@@ -187,10 +290,19 @@ fn outer(car: &mut Car) {
         }) + Mesh::patch(1, 3, |a, t| hull(-2850., 5.).lerp(roof(-2575., 0.), t).lerp(rear_glass(1., t), a))));
     car.pair(b, p("a_post", "Windscreen pillar (A-post)", "Fig 12.1", 258,
         "The Mk 1 has thicker window pillars than the Mk 2. The door light switch sits in the bottom hinge recess.",
-        Mesh::pipe(&[v(-731., 240., 755.), v(-731., 640., 800.), v(-740., 940., 750.), v(-790., 1030., 712.), v(-930., 1170., 640.), v(-1088., 1330., 527.)], 24.)));
+        Mesh::pipe(&[v(-731., 240., 755.), v(-731., 640., 800.), v(-740., 940., 750.), v(-790., 1030., 712.), v(-930., 1170., 640.), v(-1088., 1330., 527.)], 24.) + jamb(-712., -752., |_| 0.35)
+            + {
+                // The flange the windscreen rubber sits on.
+                let post = [v(-752., 985., 732.), v(-790., 1030., 712.), v(-930., 1170., 640.), v(-1088., 1330., 527.)];
+                let m = Mesh::patch(3, 1, |a, t| {
+                    let q = post[(a * 3.).round() as usize];
+                    q.lerp(screen(1., (q.y - 992.) / 336.), t)
+                });
+                Mesh { lines: vec![], ..m }
+            }));
     car.pair(b, p("b_post", "Centre pillar (B-post)", "Fig 12.1", 258,
         "Carries the front door striker and the rear door hinges, so the hinge screws are reached from both door openings.",
-        Mesh::pipe(&[v(-1659., 250., 760.), v(-1659., 640., 800.), v(-1659., 965., 745.), v(-1659., 1200., 675.), v(-1659., 1388., 594.)], 22.)));
+        Mesh::pipe(&[v(-1659., 250., 760.), v(-1659., 640., 800.), v(-1659., 965., 745.), v(-1659., 1200., 675.), v(-1659., 1388., 594.)], 22.) + jamb(-1638., -1680., |_| 0.35)));
     car.pair(b, p("sill", "Sill", "Fig 12.1", 258,
         "Structural box between the wheel arches. A common place for rust on a car without a separate chassis.",
         Mesh::prism(&[v(-400., 235., 690.), v(-400., 235., 782.), v(-400., 305., 800.), v(-400., 330., 690.)], v(-1960., 0., 0.))));
@@ -242,7 +354,9 @@ fn underframe(car: &mut Car) {
         Mesh::patch(6, 3, |a, t| {
             let x = lerp(560., -600., a);
             let edge = hull(x, 5.);
-            v(x, lerp(430., edge.y - 12., t), lerp(470., edge.z.max(300.) - 8., t * t))
+            let z = edge.z.max(300.) - 8.;
+            let top = skin_over(x, z).unwrap_or(edge.y).min(edge.y) - 14.;
+            v(x, lerp(430., top, t), lerp(470., z, t * t))
         })));
     car.pair(s, p("front_arch", "Front wheel arch", "Fig 12.2", 258,
         "Closing panel above the front wheel. The right-hand one hides the brake servo and vacuum reservoir.",
@@ -271,20 +385,14 @@ fn underframe(car: &mut Car) {
         Mesh::lathe(v(-3225., 300., 215.), Vec3::Y, &[(0., 40.), (0., 330.), (215., 352.)])));
     car.add(s, p("radiator_panel", "Radiator surround and bonnet catch channel", "Ch 1, ordering spares", 7,
         "Cross-panel ahead of the radiator. The car number is stamped in the bonnet catch channel, forward of the header tank.",
-        Mesh::block(v(545., 862., 0.), v(46., 34., 620.)) + both(Mesh::block(v(545., 640., 300.), v(30., 420., 34.)))));
+        Mesh::block(v(545., 834., 0.), v(46., 34., 620.)) + both(Mesh::block(v(545., 640., 300.), v(30., 420., 34.)))));
 }
 
 fn glass(car: &mut Car) {
     let g = Glass;
-    let screen = |a: f32, t: f32| {
-        let s = lerp(-1., 1., a);
-        let bow = 1. - s * s;
-        let (lo, hi) = (v(-772. + 95. * bow, 992. + 50. * bow, 690. * s), v(-1088. + 40. * bow, 1328. + 45. * bow, 512. * s));
-        lo.lerp(hi, t)
-    };
     car.add(g, p("windscreen", "Windscreen", "Fig 12.17", 266,
         "On the Mk 1 the rubber goes on the glass first and the screen is fitted from inside the car, top edge first.",
-        Mesh::patch(6, 3, |a, t| screen(lerp(0.03, 0.97, a), lerp(0.03, 0.97, t)))));
+        Mesh::patch(6, 3, screen)));
     car.add(g, p("windscreen_seal", "Windscreen rubber and finisher", "Fig 12.17", 266,
         "Flat side of the rubber faces the rear, with the join at the bottom. Reuse it only if it is in perfect condition.",
         {
@@ -307,11 +415,11 @@ fn glass(car: &mut Car) {
         })
     };
     car.pair(g, p("front_quarterlight", "Front quarterlight", "Ch 12, section 13", 262,
-        "No-draught ventilator. On the Mk 1 it adjusts through a small aperture in the door, under the glued covering.", side(-850., -1010., -1120., -1150., 0.)));
+        "No-draught ventilator. On the Mk 1 it adjusts through a small aperture in the door, under the glued covering.", side(-778., -1010., -1092., -1150., 0.)));
     car.pair(g, p("front_door_glass", "Front door glass", "Ch 12, section 12", 262,
-        "Comes out with the window frame. Note the packing pieces under each frame screw and put them back in the same place.", side(-1022., -1632., -1162., -1632., 0.)));
+        "Comes out with the window frame. Note the packing pieces under each frame screw and put them back in the same place.", side(-1010., -1652., -1150., -1652., 0.)));
     car.pair(g, p("rear_door_glass", "Rear door glass", "Ch 12, section 12", 262,
-        "The Mk 1 has no opening rear quarterlight. Wind the glass up about a third before refitting the frame.", side(-1688., -2370., -1688., -2300., 45.)));
+        "The Mk 1 has no opening rear quarterlight. Wind the glass up about a third before refitting the frame.", side(-1666., -2400., -1666., -2390., 45.)));
 }
 
 fn trim(car: &mut Car) {
@@ -341,8 +449,11 @@ fn trim(car: &mut Car) {
     car.add(t, p("grille_badge", "Radiator badge", "", 0,
         "Badge at the top of the grille shell.", Mesh::cyl(v(655., 872., 0.), v(672., 870., 0.), 24.)).est());
     car.add(t, p("mascot", "Bonnet mascot", "", 0,
-        "Leaping cat on the bonnet centreline. An optional fitting on some cars.",
-        Mesh::pipe(&[v(655., 885., 0.), v(600., 925., 0.), v(500., 945., 0.), v(430., 940., 0.)], 11.)).est());
+        "The leaping jaguar, about 7.8 in (198 mm) from nose to tail, on its foot on the bonnet centreline. An optional fitting on some cars.",
+        {
+            let (a, b) = (hull(520., 7.), hull(420., 7.));
+            leaper(hull(470., 7.), ((b.y - a.y) / (a.x - b.x)).atan().to_degrees())
+        }).est());
     let bumper = |x: f32, y: f32, dir: f32, w: f32, wrap: f32| {
         Mesh::patch(12, 2, move |a, b| {
             let s = lerp(-1., 1., a);
@@ -431,10 +542,10 @@ fn cabin(car: &mut Car) {
         "Four screws hold the regulator and four more its spring. The trim, window frame and glass come out first.", winder(-1180.)));
     car.pair(i, p("rear_winder", "Rear window winding mechanism", "Fig 12.14", 263,
         "Same method as the front.", winder(-1900.)));
-    let lock = |x: f32| Mesh::block(v(x, 800., 775.), v(60., 150., 26.));
+    let lock = |x: f32, z: f32| Mesh::block(v(x, 800., z), v(60., 150., 26.));
     car.pair(i, p("front_lock", "Front door lock", "Fig 12.15", 264,
-        "Mk 1 lock, held by four cross-headed screws in the door edge. The remote control has three more.", lock(-1600.)));
-    car.pair(i, p("rear_lock", "Rear door lock", "Fig 12.15", 264, "Mk 1 lock. A shorter screw goes in the front elongated hole of the remote control.", lock(-2300.)));
+        "Mk 1 lock, held by four cross-headed screws in the door edge. The remote control has three more.", lock(-1600., 765.)));
+    car.pair(i, p("rear_lock", "Rear door lock", "Fig 12.15", 264, "Mk 1 lock. A shorter screw goes in the front elongated hole of the remote control.", lock(-2300., 745.)));
     car.add(i, p("mirror", "Interior mirror", "", 0,
         "Mounted at the top centre of the windscreen.", Mesh::block(v(-1090., 1300., 0.), v(14., 50., 190.))).est());
     car.add(i, p("carpets", "Carpets and sound-proofing felt", "Ch 1, section 5", 21,

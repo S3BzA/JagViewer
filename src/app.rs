@@ -1,25 +1,25 @@
 //! The window: search and inventory, the car, and the details of whatever is selected.
 
+mod prefs;
+mod setup;
+#[cfg(test)]
+pub use {prefs::FolderField, setup::PAINTS};
+
 use crate::camera::{Camera, VIEWS, corners, parts_under, wire_under};
 use crate::model::{Car, End, Kind, System, cable_colours, cable_name};
 use crate::parts::wiring::CIRCUITS;
 use crate::render::{Display, Frame, Look, Renderer};
 use crate::script::{Script, Step};
-use crate::store::{Status, Store};
-use eframe::egui::{self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Key, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Ui, vec2};
+use crate::settings::{ColourBy, Settings};
+use crate::store::{Details, Found, Status, Store};
+use crate::theme::{self, INK, heading, ink, line_shade, pal, rgb};
+use eframe::egui::{self, Align, Align2, Color32, FontId, Key, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Ui, vec2};
 use eframe::{egui_glow, glow};
 use glam::{Vec2, Vec3};
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
-const BACK: Color32 = Color32::from_rgb(16, 22, 20);
-const PANEL: Color32 = Color32::from_rgb(25, 32, 29);
-const RAISED: Color32 = Color32::from_rgb(37, 46, 42);
-const EDGE: Color32 = Color32::from_rgb(52, 63, 58);
-const TEXT: Color32 = Color32::from_rgb(222, 222, 208);
-const QUIET: Color32 = Color32::from_rgb(150, 160, 150);
-const GOLD: Color32 = Color32::from_rgb(232, 194, 90);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Pick {
@@ -34,13 +34,6 @@ pub enum Tab {
     Car,
     Inventory,
     Wiring,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ColourBy {
-    System,
-    Progress,
-    Plain,
 }
 
 /// Options from the command line, used to check the program's own drawing.
@@ -91,82 +84,46 @@ pub struct App {
     circuit: Option<usize>,
     changed: Option<Instant>,
     script: Script,
+    settings: Settings,
+    settings_file: PathBuf,
+    /// A problem with the preferences, as opposed to the car's own file.
+    trouble_saving: Option<String>,
+    page: Page,
+    prefs: Option<prefs::Prefs>,
+    /// Shape of the view, and the distance that suits it, while the car turns during Setup.
+    turn: (f32, f32),
+    /// Go back to the whole car once the view has its new shape.
+    reframe: bool,
+    /// The window title as last set.
+    title: String,
+    /// Width of the details panel when it was last drawn.
+    right_width: f32,
 }
 
-fn rgb(c: [u8; 3]) -> Color32 {
-    Color32::from_rgb(c[0], c[1], c[2])
+enum Page {
+    Ready,
+    Setup(Box<setup::Setup>),
+    /// The folder the car was in is not there, or is empty.
+    Missing(prefs::FolderField),
 }
 
 fn unit(c: [u8; 3]) -> [f32; 3] {
     c.map(|v| v as f32 / 255.)
 }
 
-fn heading(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("heading".into()))
-}
-
-fn style(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    let dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into()) + "\\Fonts\\";
-    let default = fonts.families[&FontFamily::Proportional].clone();
-    let mut head = default.clone();
-    for (name, file, family) in [("body", "segoeui.ttf", None), ("head", "bahnschrift.ttf", Some(&mut head))] {
-        if let Ok(data) = std::fs::read(format!("{dir}{file}")) {
-            fonts.font_data.insert(name.into(), Arc::new(egui::FontData::from_owned(data)));
-            family.unwrap_or(fonts.families.get_mut(&FontFamily::Proportional).unwrap()).insert(0, name.into());
-        }
-    }
-    fonts.families.insert(FontFamily::Name("heading".into()), head);
-    ctx.set_fonts(fonts);
-    ctx.set_theme(egui::Theme::Dark);
-    ctx.all_styles_mut(|s| {
-        use egui::TextStyle::*;
-        s.text_styles = [
-            (Small, FontId::proportional(12.)),
-            (Body, FontId::proportional(14.5)),
-            (Button, FontId::proportional(14.)),
-            (Heading, heading(22.)),
-            (Monospace, FontId::monospace(13.)),
-        ]
-        .into();
-        s.spacing.item_spacing = vec2(8., 6.);
-        s.spacing.button_padding = vec2(10., 5.);
-        s.spacing.interact_size.y = 26.;
-        s.spacing.scroll = egui::style::ScrollStyle::thin();
-        let v = &mut s.visuals;
-        *v = egui::Visuals::dark();
-        v.panel_fill = PANEL;
-        v.window_fill = RAISED;
-        v.window_stroke = Stroke::new(1., EDGE);
-        v.extreme_bg_color = BACK;
-        v.faint_bg_color = Color32::from_rgb(29, 37, 34);
-        v.selection.bg_fill = Color32::from_rgb(112, 48, 32);
-        v.selection.stroke = Stroke::new(1., Color32::from_rgb(255, 226, 214));
-        v.hyperlink_color = GOLD;
-        let r = CornerRadius::same(4);
-        for (w, fill, text) in [
-            (&mut v.widgets.noninteractive, PANEL, TEXT),
-            (&mut v.widgets.inactive, RAISED, TEXT),
-            (&mut v.widgets.hovered, Color32::from_rgb(52, 64, 58), Color32::WHITE),
-            (&mut v.widgets.active, Color32::from_rgb(66, 80, 73), Color32::WHITE),
-            (&mut v.widgets.open, RAISED, TEXT),
-        ] {
-            w.bg_fill = fill;
-            w.weak_bg_fill = fill;
-            w.fg_stroke = Stroke::new(1., text);
-            w.bg_stroke = Stroke::NONE;
-            w.corner_radius = r;
-            w.expansion = 0.;
-        }
-        v.widgets.noninteractive.bg_stroke = Stroke::new(1., EDGE);
-        v.widgets.hovered.bg_stroke = Stroke::new(1., EDGE);
-    });
+/// A number plate of the period: white on black.
+fn plate(ui: &mut Ui, text: &str, size: f32) -> egui::Response {
+    let words = ui.painter().layout_no_wrap(text.to_uppercase(), heading(size), Color32::from_rgb(236, 236, 230));
+    let (r, resp) = ui.allocate_exact_size(words.size() + vec2(size * 0.9, size * 0.35), Sense::hover());
+    ui.painter().rect(r, 3., Color32::from_rgb(12, 12, 12), Stroke::new(1., Color32::from_gray(150)), StrokeKind::Inside);
+    ui.painter().galley(r.center() - words.size() / 2., words, Color32::WHITE);
+    resp
 }
 
 /// A dot, filled for anything started and hollow for "to do".
 fn status_dot(ui: &mut Ui, s: Status) {
     let (r, resp) = ui.allocate_exact_size(vec2(12., 16.), Sense::hover());
-    let c = rgb(s.rgb());
+    let c = ink(s.rgb());
     if s == Status::ToDo {
         ui.painter().circle_stroke(r.center(), 3.8, Stroke::new(1.4, c));
     } else {
@@ -198,13 +155,14 @@ fn row(ui: &mut Ui, selected: bool, marker: impl FnOnce(&mut Ui), text: &str, ex
     let id = ui.next_auto_id();
     let h = 25.;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
-    let fill = if selected { Color32::from_rgb(92, 42, 30) } else if resp.hovered() { RAISED } else { Color32::TRANSPARENT };
+    let fill = if selected { pal().select } else if resp.hovered() { pal().raised } else { Color32::TRANSPARENT };
     ui.painter().rect_filled(rect, 3., fill);
     let mut inner = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect.shrink2(vec2(6., 0.))).layout(Layout::left_to_right(Align::Center)));
+    inner.spacing_mut().item_spacing.x = 8.;
     marker(&mut inner);
     if !extra.is_empty() {
         inner.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add(egui::Label::new(RichText::new(extra).size(12.).color(QUIET)).selectable(false));
+            ui.add(egui::Label::new(RichText::new(extra).size(12.).color(if selected { pal().text } else { pal().quiet })).selectable(false));
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(text).truncate().selectable(false)));
         });
     } else {
@@ -214,14 +172,93 @@ fn row(ui: &mut Ui, selected: bool, marker: impl FnOnce(&mut Ui), text: &str, ex
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Give a table the whole width, or `least` with a sideways scroll bar when there is less.
+fn with_width(ui: &mut Ui, least: f32, add: impl FnOnce(&mut Ui, f32)) {
+    let wide = ui.available_width();
+    if wide >= least {
+        return add(ui, wide);
+    }
+    egui::ScrollArea::horizontal().auto_shrink(false).show(ui, |ui| {
+        ui.set_width(least);
+        add(ui, least);
+    });
+}
+
+/// A heading with buttons at the right, or below it when there is no room beside it.
+/// Gives back which button was clicked.
+pub fn head_with_buttons(ui: &mut Ui, text: &str, buttons: &[(&str, &str)]) -> Option<usize> {
+    let pad = ui.spacing().button_padding;
+    let gap = ui.spacing().item_spacing.x;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let words = |t: &str, f: FontId| ui.painter().layout_no_wrap(t.into(), f, pal().quiet).size();
+    let beside: f32 = buttons.iter().map(|b| words(b.0, font.clone()).x + 2. * pad.x + gap).sum();
+    let high = words(text, font.clone()).y + 2. * pad.y;
+    let fits = words(text, heading(15.)).x + beside <= ui.available_width();
+    let mut clicked = None;
+    let mut put = |ui: &mut Ui, k: usize| {
+        let b = ui.button(buttons[k].0);
+        if (if buttons[k].1.is_empty() { b } else { b.on_hover_text(buttons[k].1) }).clicked() {
+            clicked = Some(k);
+        }
+    };
+    let title = egui::Label::new(RichText::new(text).font(heading(15.)).color(pal().quiet)).truncate().selectable(false);
+    ui.scope(|ui| {
+        // Every row starts at its full height, which keeps the heading level with the buttons.
+        ui.spacing_mut().interact_size.y = high.max(26.);
+        if fits {
+            ui.horizontal(|ui| {
+                ui.add(title);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| (0..buttons.len()).rev().for_each(|k| put(ui, k)));
+            });
+        } else {
+            ui.add(title);
+            ui.horizontal_wrapped(|ui| (0..buttons.len()).for_each(|k| put(ui, k)));
+        }
+    });
+    clicked
+}
+
+/// The button that opens and closes a side panel: a little window with that side filled in.
+fn side_button(ui: &mut Ui, right: bool, open: bool, name: &str, key: &str) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(32., 28.), Sense::click());
+    let live = ui.is_enabled();
+    let c = if !live { pal().quiet.gamma_multiply(0.5) } else if resp.hovered() || open { pal().text } else { pal().quiet };
+    if live && resp.hovered() {
+        ui.painter().rect_filled(r, 4., pal().hovered);
+    }
+    let window = Rect::from_center_size(r.center(), vec2(18., 14.));
+    let mut side = window;
+    if right { side.min.x = window.right() - 7. } else { side.max.x = window.left() + 7. }
+    if open && live {
+        ui.painter().rect_filled(side, 2., c);
+    }
+    let edge = if right { side.left() } else { side.right() };
+    ui.painter().vline(edge, window.y_range(), Stroke::new(1.3, c));
+    ui.painter().rect_stroke(window, 2.5, Stroke::new(1.3, c), StrokeKind::Inside);
+    let tip = format!("{} the {name}. Key {key}", if open { "Hide" } else { "Show" });
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, live, open, &tip));
+    resp.on_hover_text(tip).on_disabled_hover_text("The parts list is on the Car page").on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
 fn section(ui: &mut Ui, text: &str) {
     ui.add_space(12.);
-    ui.label(RichText::new(text).font(heading(15.)).color(QUIET));
+    ui.label(RichText::new(text).font(heading(15.)).color(pal().quiet));
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, launch: Launch) -> App {
-        style(&cc.egui_ctx);
+        let settings_file = Settings::file();
+        let (settings, trouble_saving) = Settings::load(&settings_file);
+        let folder = settings.folder.clone().unwrap_or_else(Settings::usual_folder);
+        let store = Store::open_in(&folder);
+        theme::fonts(&cc.egui_ctx);
+        let page = if store.details().is_some() {
+            Page::Ready
+        } else if settings.folder.is_some() && Store::look_in(&folder) == Found::Nothing {
+            Page::Missing(prefs::FolderField::default())
+        } else {
+            Page::Setup(Box::new(setup::Setup::new(&folder)))
+        };
         let car = Arc::new(Car::build());
         let gl = cc.gl.clone().expect("the glow backend always provides a context");
         let (renderer, trouble) = match Renderer::new(&gl, &car) {
@@ -232,7 +269,7 @@ impl App {
         let mut app = App {
             cam: Camera { target: Vec3::ZERO, yaw: yaw.to_radians(), pitch: pitch.to_radians(), dist: 9000. },
             car,
-            store: Store::open(),
+            store,
             renderer,
             trouble,
             gl,
@@ -248,8 +285,8 @@ impl App {
             hidden: HashSet::new(),
             isolate: launch.isolate,
             wires: launch.wires,
-            display: Display::SeeThrough,
-            colour: ColourBy::System,
+            display: settings.display,
+            colour: settings.colour,
             stale: true,
             last_click: None,
             under: vec![],
@@ -258,7 +295,17 @@ impl App {
             circuit: None,
             changed: None,
             script: launch.script,
+            settings,
+            settings_file,
+            trouble_saving,
+            page,
+            prefs: None,
+            turn: (0., 0.),
+            reframe: false,
+            title: String::new(),
+            right_width: 340.,
         };
+        app.restyle(&cc.egui_ctx);
         app.cam = app.whole_car(yaw, pitch);
         for h in &launch.hide {
             if let Some(i) = System::ALL.iter().position(|s| s.label().to_lowercase().starts_with(&h.to_lowercase())) {
@@ -296,6 +343,36 @@ impl App {
         app
     }
 
+    /// The car's details, including any still being typed in during Setup.
+    fn details(&self) -> Details {
+        match &self.page {
+            Page::Setup(s) => s.details.clone(),
+            _ => self.store.details().cloned().unwrap_or_default(),
+        }
+    }
+
+    fn paint(&self) -> Option<[u8; 3]> {
+        match &self.page {
+            Page::Setup(s) => s.details.paint.as_ref().map(|p| p.rgb),
+            _ => self.store.details()?.paint.as_ref().map(|p| p.rgb),
+        }
+    }
+
+    /// Body panels take the colour of the owner's own car.
+    fn system_rgb(&self, s: System) -> [u8; 3] {
+        self.paint().filter(|_| s == System::Body).unwrap_or(s.rgb())
+    }
+
+    /// Put changed preferences or paint to use.
+    fn restyle(&mut self, ctx: &egui::Context) {
+        theme::apply(ctx, &self.settings, self.paint());
+        self.stale = true;
+    }
+
+    fn save_settings(&mut self) {
+        self.trouble_saving = self.settings.save(&self.settings_file).err();
+    }
+
     fn whole_car(&self, yaw: f32, pitch: f32) -> Camera {
         let points = self.car.parts.iter().flat_map(|p| p.mesh.lines.iter().map(|l| l[0]));
         Camera::framing(Vec3::new(-1475., 580., 0.), points, yaw.to_radians(), pitch.to_radians(), self.aspect)
@@ -318,9 +395,14 @@ impl App {
             Pick::Circuit(c) => boxed(&mut (0..car.wires.len()).filter(|&w| car.wires[w].circuit == CIRCUITS[c]).flat_map(wire_ends)),
         };
         let Some((lo, hi)) = found else { return };
-        let grow = ((Vec3::splat(1150.) - (hi - lo)) * 0.5).max(Vec3::ZERO);
-        let (yaw, pitch) = (self.cam.yaw.to_degrees(), self.cam.pitch.to_degrees());
-        self.goal = Some(Camera::framing((lo + hi) * 0.5, corners(lo - grow, hi + grow), yaw.to_radians(), pitch.to_radians(), self.aspect));
+        let framed = |least: f32| {
+            let grow = ((Vec3::splat(least) - (hi - lo)) * 0.5).max(Vec3::ZERO);
+            Camera::framing((lo + hi) * 0.5, corners(lo - grow, hi + grow), self.cam.yaw, self.cam.pitch, self.aspect)
+        };
+        // Asked for again from the same place, fill the view with it.
+        let wide = framed(1150.);
+        let there = self.cam.target.distance(wide.target) < 1. && self.cam.dist <= wide.dist * 1.01;
+        self.goal = Some(if there { framed(0.) } else { wide });
     }
 
     pub fn select(&mut self, p: Pick) {
@@ -377,24 +459,29 @@ impl App {
         self.layer[p.system as usize] && !self.hidden.contains(&i)
     }
 
-    fn base_colour(&self, i: usize) -> [f32; 3] {
+    fn base_colour(&self, i: usize) -> [u8; 3] {
         let p = &self.car.parts[i];
-        unit(match self.colour {
-            ColourBy::System => p.system.rgb(),
+        match self.colour {
+            _ if matches!(self.page, Page::Setup(_)) => self.system_rgb(p.system),
+            ColourBy::System => self.system_rgb(p.system),
             ColourBy::Progress => self.store.status(&p.id).rgb(),
             ColourBy::Plain => [206, 208, 192],
-        })
+        }
     }
 
     fn looks(&self) -> Vec<Look> {
         let (main, near, lit) = self.highlighted();
         let any = self.pick != Pick::Nothing;
         let shown: Vec<bool> = (0..self.car.parts.len()).map(|i| self.shown(i)).collect();
-        let signal = unit([255, 98, 62]);
-        let gold = unit([232, 194, 90]);
+        let of = |c: Color32| unit([c.r(), c.g(), c.b()]);
+        let signal = of(pal().signal);
+        let gold = of(pal().gold);
+        let towards = if pal().light { 0. } else { 0.5 };
         let mut out: Vec<Look> = (0..self.car.parts.len())
             .map(|i| {
-                let base = self.base_colour(i);
+                let fill = self.base_colour(i);
+                let base = of(line_shade(fill));
+                let fill = unit(fill);
                 let hover = self.hover == Pick::Part(i);
                 let with = |c: [f32; 3], a: f32| [c[0], c[1], c[2], a];
                 if main.contains(&i) {
@@ -410,8 +497,8 @@ impl App {
                         (false, Display::Outline) => 0.95,
                         (false, Display::Solid) => 0.8,
                     };
-                    let line = if hover { with(base.map(|c| c * 0.5 + 0.5), 1.) } else { with(base, strength) };
-                    Look { line, width: if hover { 1.7 } else { 0.9 }, on_top: hover, glow: if hover { 0.06 } else { 0. }, fill: base, visible: shown[i], tracer: None }
+                    let line = if hover { with(base.map(|c| c * 0.5 + towards), 1.) } else { with(base, strength) };
+                    Look { line, width: if hover { 1.7 } else { 0.9 }, on_top: hover, glow: if hover { 0.06 } else { 0. }, fill, visible: shown[i], tracer: None }
                 }
             })
             .collect();
@@ -439,8 +526,17 @@ impl App {
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
+        if !matches!(self.page, Page::Ready) {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Comma)) {
+            self.toggle_prefs();
+        }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
             self.focus_search = true;
+            if self.tab == Tab::Car && !self.settings.left {
+                self.flip_panel(false);
+            }
         }
         if ctx.egui_wants_keyboard_input() {
             return;
@@ -451,7 +547,9 @@ impl App {
                 self.goal = Some(self.whole_car(VIEWS[n].1, VIEWS[n].2));
             }
         }
-        if hit(Key::Escape) {
+        if hit(Key::Escape) && self.prefs.is_some() {
+            self.toggle_prefs();
+        } else if hit(Key::Escape) {
             self.select(Pick::Nothing);
         }
         if hit(Key::F) {
@@ -468,9 +566,60 @@ impl App {
         if hit(Key::Backspace) {
             self.back();
         }
+        if hit(Key::L) && self.tab == Tab::Car {
+            self.flip_panel(false);
+        }
+        if hit(Key::R) {
+            self.flip_panel(true);
+        }
         if let (true, Pick::Part(i)) = (hit(Key::H), self.pick) {
             self.hide(i);
         }
+    }
+
+    /// Open or close a side panel, and keep it that way for next time.
+    fn flip_panel(&mut self, right: bool) {
+        let side = if right { &mut self.settings.right } else { &mut self.settings.left };
+        *side ^= true;
+        self.save_settings();
+    }
+
+    fn retitle(&mut self, ctx: &egui::Context) {
+        let d = self.details();
+        let title = if d.name.is_empty() { "JagViewer".into() } else { format!("{} - JagViewer", d.name) };
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+    }
+
+    /// The owner's car, shown whenever no part is selected.
+    fn home_card(&mut self, ui: &mut Ui) {
+        let d = self.details();
+        if d == Details::default() {
+            if ui.button("Name your Jaguar").clicked() {
+                self.prefs = Some(prefs::Prefs::new(prefs::Tab::Car));
+            }
+            ui.add_space(10.);
+            return;
+        }
+        ui.add(egui::Label::new(RichText::new(if d.name.is_empty() { "My Jaguar" } else { &d.name }).font(heading(26.))).wrap());
+        if !d.plate.is_empty() {
+            plate(ui, &d.plate, 19.);
+        }
+        let paint = d.paint.as_ref().map_or("", |p| &p.name);
+        let line = [d.year.as_str(), paint].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
+        ui.horizontal_wrapped(|ui| {
+            if let Some(p) = &d.paint {
+                let (r, _) = ui.allocate_exact_size(vec2(14., 18.), Sense::hover());
+                ui.painter().rect(Rect::from_center_size(r.center(), vec2(13., 13.)), 3., rgb(p.rgb), Stroke::new(1., pal().quiet), StrokeKind::Inside);
+            }
+            ui.label(if line.is_empty() { "Jaguar 3.4 litre".into() } else { format!("{line}. Jaguar 3.4 litre") });
+        });
+        if !d.owner.is_empty() {
+            ui.label(RichText::new(format!("Restoration by {}", d.owner)).color(pal().quiet));
+        }
+        ui.add_space(14.);
     }
 
     fn back(&mut self) {
@@ -488,21 +637,41 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
-            ui.label(RichText::new("JagViewer").font(heading(21.))).on_hover_text("Jaguar Mk 1 3.4 litre");
+            let d = self.details();
+            let wide = ui.available_width();
+            let there = self.tab == Tab::Car;
+            if ui.add_enabled_ui(there, |ui| side_button(ui, false, self.settings.left && there, "parts list", "L")).inner {
+                self.flip_panel(false);
+            }
+            let name = if d.name.is_empty() { "JagViewer" } else { &d.name };
+            ui.scope(|ui| {
+                ui.set_max_width((wide * 0.24).max(150.));
+                ui.add(egui::Label::new(RichText::new(name).font(heading(21.))).truncate().selectable(false));
+            });
+            if !d.plate.is_empty() && wide > 1050. {
+                plate(ui, &d.plate, 14.);
+            }
             ui.add_space(14.);
             for (t, name) in [(Tab::Car, "Car"), (Tab::Inventory, "Inventory"), (Tab::Wiring, "Wiring")] {
                 let on = self.tab == t;
-                let b = egui::Button::new(RichText::new(name).font(heading(15.)).color(if on { BACK } else { TEXT })).fill(if on { TEXT } else { PANEL });
+                let b = egui::Button::new(RichText::new(name).font(heading(15.)).color(if on { pal().back } else { pal().text })).fill(if on { pal().text } else { pal().panel });
                 if ui.add(b).clicked() {
                     self.tab = t;
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if side_button(ui, true, self.settings.right, "details", "R") {
+                    self.flip_panel(true);
+                }
+                if ui.button("Preferences").on_hover_text("Your car, the look of the program and where files are kept. Ctrl and comma").clicked() {
+                    self.toggle_prefs();
+                }
+                ui.add_space(6.);
                 let total = self.car.parts.len();
                 let count = |s: Status| self.car.parts.iter().filter(|p| self.store.status(&p.id) == s).count();
-                ui.label(RichText::new(format!("{} of {total} fitted", count(Status::Fitted))).color(QUIET));
-                let (r, resp) = ui.allocate_exact_size(vec2(210., 10.), Sense::hover());
-                ui.painter().rect_filled(r, 5., RAISED);
+                ui.label(RichText::new(format!("{} of {total} fitted", count(Status::Fitted))).color(pal().quiet));
+                let (r, resp) = ui.allocate_exact_size(vec2(if wide > 1150. { 190. } else { 90. }, 10.), Sense::hover());
+                ui.painter().rect_filled(r, 5., pal().raised);
                 let mut x = r.left();
                 let mut tip = String::new();
                 for s in Status::ALL.into_iter().rev() {
@@ -521,7 +690,7 @@ impl App {
     fn search_box(&mut self, ui: &mut Ui, hint: &'static str) {
         let edit = egui::TextEdit::singleline(&mut self.query)
             .hint_text(hint)
-            .background_color(if self.tab == Tab::Car { BACK } else { RAISED })
+            .background_color(if self.tab == Tab::Car { pal().back } else { pal().raised })
             .margin(Margin::symmetric(10, 7))
             .desired_width(f32::INFINITY);
         let r = ui.add(edit);
@@ -565,7 +734,7 @@ impl App {
         if !self.query.trim().is_empty() {
             let hits = self.car.search(&self.query);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(match hits.len() { 1 => "1 part".into(), n => format!("{n} parts") }).color(QUIET));
+                ui.label(RichText::new(match hits.len() { 1 => "1 part".into(), n => format!("{n} parts") }).color(pal().quiet));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Clear").clicked() {
                         self.query.clear();
@@ -584,21 +753,19 @@ impl App {
             });
             return;
         }
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Parts by system").font(heading(15.)).color(QUIET));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Show all").clicked() {
-                    self.layer.fill(true);
-                    self.hidden.clear();
-                    self.isolate = false;
-                    self.stale = true;
-                }
-                if ui.button("Hide all").on_hover_text("Then tick only the systems you want to see").clicked() {
-                    self.layer.fill(false);
-                    self.stale = true;
-                }
-            });
-        });
+        match head_with_buttons(ui, "Parts by system", &[("Hide all", "Then tick only the systems you want to see"), ("Show all", "")]) {
+            Some(0) => {
+                self.layer.fill(false);
+                self.stale = true;
+            }
+            Some(_) => {
+                self.layer.fill(true);
+                self.hidden.clear();
+                self.isolate = false;
+                self.stale = true;
+            }
+            None => {}
+        }
         egui::ScrollArea::vertical().id_salt("tree").auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.;
             for (k, &s) in System::ALL.iter().enumerate() {
@@ -608,13 +775,14 @@ impl App {
                 let mut open = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
                 let on = self.layer[k];
                 let head = ui.horizontal(|ui| {
-                    if ui.checkbox(&mut self.layer[k], "").on_hover_text("Show or hide on the car").changed() {
+                    ui.spacing_mut().item_spacing.x = 2.;
+                    if ui.add(egui::Checkbox::without_text(&mut self.layer[k])).on_hover_text("Show or hide on the car").changed() {
                         self.stale = true;
                     }
                     let extra = if done > 0 { format!("{done}/{}", ids.len()) } else { ids.len().to_string() };
                     row(ui, false, |ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(10., 16.), Sense::hover());
-                        let c = rgb(s.rgb());
+                        let c = ink(self.system_rgb(s));
                         ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(9., 9.)), 2., if on { c } else { c.gamma_multiply(0.3) });
                     }, s.label(), &extra)
                 });
@@ -635,9 +803,9 @@ impl App {
 
     fn viewport(&mut self, ui: &mut Ui) {
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        ui.painter().rect_filled(rect, 0., BACK);
+        ui.painter().rect_filled(rect, 0., pal().back);
         if let Some(t) = &self.trouble {
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, t, FontId::proportional(15.), TEXT);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, t, FontId::proportional(15.), pal().text);
             return;
         }
         let aspect = rect.width() / rect.height().max(1.);
@@ -649,8 +817,28 @@ impl App {
                 self.cam = self.whole_car(self.cam.yaw.to_degrees(), self.cam.pitch.to_degrees());
             }
         }
+        if std::mem::take(&mut self.reframe) {
+            self.goal = Some(self.whole_car(VIEWS[0].1, VIEWS[0].2));
+        }
         self.steer(ui, rect, &resp);
-        self.point(ui, rect, &resp);
+        let setup = !matches!(self.page, Page::Ready);
+        if setup {
+            // The car turns slowly while its owner describes it.
+            if self.turn.0 != self.aspect {
+                // Far enough back for the car to fit when it is side on.
+                let side = self.whole_car(90., 16.);
+                self.turn = (self.aspect, side.dist);
+                self.cam.target = side.target;
+                self.cam.pitch = side.pitch;
+            }
+            self.cam.dist = self.turn.1;
+            if !resp.dragged() {
+                self.cam.yaw += ui.input(|i| i.stable_dt).min(0.05) * 0.16;
+            }
+            ui.ctx().request_repaint();
+        } else {
+            self.point(ui, rect, &resp);
+        }
 
         if let Some(goal) = self.goal {
             let dt = ui.input(|i| i.stable_dt).min(0.05);
@@ -666,8 +854,11 @@ impl App {
         let frame = Frame {
             mvp: self.cam.matrix(self.aspect),
             eye: self.cam.eye(),
-            display: self.display,
-            background: unit([BACK.r(), BACK.g(), BACK.b()]),
+            display: if setup { Display::Solid } else { self.display },
+            background: unit([pal().back.r(), pal().back.g(), pal().back.b()]),
+            shade: unit(if pal().light { [34, 40, 38] } else { [16, 22, 20] }),
+            gain: if pal().light { 0.85 } else { 0.7 },
+            halo: if pal().light { [0.34, 0.38, 0.36] } else { [0.86, 0.85, 0.78] },
             pixels_per_point: ui.ctx().pixels_per_point(),
         };
         ui.painter().add(egui::PaintCallback {
@@ -677,7 +868,9 @@ impl App {
                 renderer.lock().unwrap().paint(painter.gl(), [v.width_px as f32, v.height_px as f32], &frame);
             })),
         });
-        self.view_controls(ui, rect);
+        if !setup {
+            self.view_controls(ui, rect);
+        }
     }
 
     fn steer(&mut self, ui: &Ui, rect: Rect, resp: &egui::Response) {
@@ -747,7 +940,7 @@ impl App {
         let opened = resp.context_menu(|ui| {
             ui.set_min_width(240.);
             ui.set_max_width(330.);
-            ui.label(RichText::new(if menu.is_empty() { "Nothing here" } else { "Parts under the pointer" }).color(QUIET));
+            ui.label(RichText::new(if menu.is_empty() { "Nothing here" } else { "Parts under the pointer" }).color(pal().quiet));
             egui::ScrollArea::vertical().max_height(380.).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 1.;
                 for i in menu {
@@ -760,12 +953,12 @@ impl App {
             });
         });
         if opened.is_none() && at.is_some() {
-            if let Some(name) = self.title(self.hover) {
+            if let Some(name) = self.pick_name(self.hover) {
                 let more = hits.len().saturating_sub(1);
                 resp.clone().on_hover_ui_at_pointer(|ui| {
                     ui.label(RichText::new(name).strong());
                     if more > 0 && wire.is_none() {
-                        ui.label(RichText::new(format!("{more} more behind it. Click again to go deeper.")).size(12.).color(QUIET));
+                        ui.label(RichText::new(format!("{more} more behind it. Click again to go deeper.")).size(12.).color(pal().quiet));
                     }
                 });
             }
@@ -775,7 +968,7 @@ impl App {
         }
     }
 
-    fn title(&self, p: Pick) -> Option<String> {
+    fn pick_name(&self, p: Pick) -> Option<String> {
         match p {
             Pick::Nothing => None,
             Pick::Part(i) => Some(self.car.parts[i].name.clone()),
@@ -798,24 +991,39 @@ impl App {
     }
 
     fn view_controls(&mut self, ui: &mut Ui, rect: Rect) {
-        let bar = |ui: &mut Ui, at: Rect, id: &str, add: &mut dyn FnMut(&mut Ui)| {
+        // Gives back the space the buttons took, which is several rows when the view is narrow.
+        let bar = |ui: &mut Ui, at: Rect, id: &str, add: &mut dyn FnMut(&mut Ui)| -> Rect {
             let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(at).layout(Layout::left_to_right(Align::Center).with_main_wrap(true)));
             child.spacing_mut().item_spacing = vec2(4., 4.);
             child.spacing_mut().button_padding = vec2(8., 4.);
             add(&mut child);
+            child.min_rect()
         };
         let top = Rect::from_min_size(rect.min + vec2(12., 10.), vec2(rect.width() - 24., 30.));
-        bar(ui, top, "views", &mut |ui| {
+        let views = bar(ui, top, "views", &mut |ui| {
             for (n, &(name, yaw, pitch)) in VIEWS.iter().enumerate() {
                 if ui.button(name).on_hover_text(format!("Key {}", n + 1)).clicked() {
                     self.goal = Some(self.whole_car(yaw, pitch));
                 }
             }
         });
-        // Two rows when the view is narrow.
-        let low = if rect.width() < if self.hidden.is_empty() { 480. } else { 640. } { 74. } else { 40. };
+        // With the details panel closed, the selection is still named, and opens it again.
+        let name = if self.settings.right { None } else { self.pick_name(self.pick) };
+        if let Some(name) = name {
+            let at = Rect::from_min_size(egui::pos2(top.left(), views.bottom() + 8.), top.size());
+            bar(ui, at, "picked", &mut |ui| {
+                let b = egui::Button::new(RichText::new(&name).font(heading(16.))).truncate();
+                if ui.add(b).on_hover_text("Show the details. Key R").clicked() {
+                    self.flip_panel(true);
+                }
+            });
+        }
+        // The lower buttons stand on the bottom edge however many rows they need.
+        let tall = ui.scope_id().with("low buttons");
+        let height = ui.data(|d| d.get_temp::<f32>(tall)).unwrap_or(30.);
+        let low = height + 10.;
         let bottom = Rect::from_min_size(egui::pos2(rect.left() + 12., rect.bottom() - low), vec2(rect.width() - 24., 30.));
-        bar(ui, bottom, "looks", &mut |ui| {
+        let looks = bar(ui, bottom, "looks", &mut |ui| {
             let mut changed = false;
             for (d, name, tip) in [
                 (Display::SeeThrough, "See-through", "Every line, inside and out"),
@@ -838,6 +1046,11 @@ impl App {
                 });
             changed |= c != self.colour;
             self.colour = c;
+            // Open the same way next time.
+            if (self.display, self.colour) != (self.settings.display, self.settings.colour) {
+                (self.settings.display, self.settings.colour) = (self.display, self.colour);
+                self.save_settings();
+            }
             let gone = self.hidden.len();
             if gone > 0 && ui.button(format!("Bring back {gone} hidden")).clicked() {
                 self.hidden.clear();
@@ -845,11 +1058,15 @@ impl App {
             }
             self.stale |= changed;
         });
+        if (looks.height() - height).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(tall, looks.height()));
+            ui.ctx().request_repaint();
+        }
         if self.colour == ColourBy::Progress {
             let mut y = rect.bottom() - low - 12.;
             for s in Status::ALL {
-                ui.painter().circle_filled(egui::pos2(rect.left() + 20., y), 4.5, rgb(s.rgb()));
-                ui.painter().text(egui::pos2(rect.left() + 32., y), Align2::LEFT_CENTER, s.label(), FontId::proportional(13.), TEXT);
+                ui.painter().circle_filled(egui::pos2(rect.left() + 20., y), 4.5, ink(s.rgb()));
+                ui.painter().text(egui::pos2(rect.left() + 32., y), Align2::LEFT_CENTER, s.label(), FontId::proportional(13.), pal().text);
                 y -= 20.;
             }
         }
@@ -869,8 +1086,9 @@ impl App {
     }
 
     fn help(&mut self, ui: &mut Ui) {
-        ui.label(RichText::new("Pick a part").font(heading(22.)));
-        ui.label("Click anything on the car, or search for it on the left. It lights up in orange, with everything it joins in gold.");
+        self.home_card(ui);
+        ui.label(RichText::new("Pick a part").font(heading(18.)));
+        ui.label(format!("Click anything on the car, or {}. It lights up in orange, with everything it joins in gold.", if self.settings.left { "search for it on the left" } else { "press Ctrl and F to search" }));
         section(ui, "Moving around");
         egui::Grid::new("keys").num_columns(2).spacing(vec2(14., 6.)).show(ui, |ui| {
             for (k, v) in [
@@ -884,9 +1102,10 @@ impl App {
                 ("I", "Isolate it and what it joins"),
                 ("W", "Wiring on or off"),
                 ("1 to 7", "Fixed views"),
+                ("L and R", "Side panels on or off"),
                 ("Esc", "Clear the selection"),
             ] {
-                ui.label(RichText::new(k).color(GOLD));
+                ui.label(RichText::new(k).color(pal().gold));
                 ui.label(v);
                 ui.end_row();
             }
@@ -901,9 +1120,7 @@ impl App {
         }
         ui.spacing_mut().item_spacing.y = 6.;
         section(ui, "About the model");
-        ui.label(RichText::new("Shapes are simplified. Sizes come from the published dimensions and the Haynes drawings. Parts marked \"position estimated\" are not located by the manual, so check them on the car.").color(QUIET));
-        ui.add_space(6.);
-        ui.label(RichText::new(format!("Progress is saved in {}", self.store.path().display())).size(12.).color(QUIET));
+        ui.label(RichText::new("Shapes are simplified. Sizes come from the published dimensions and the Haynes drawings. Parts marked \"position estimated\" are not located by the manual, so check them on the car.").color(pal().quiet));
     }
 
     fn toolbar(&mut self, ui: &mut Ui) {
@@ -911,7 +1128,7 @@ impl App {
             if ui.add_enabled(!self.history.is_empty(), egui::Button::new("Back")).clicked() {
                 self.back();
             }
-            if ui.button("Zoom to").clicked() {
+            if ui.button("Zoom to").on_hover_text("Key F. Again to get closer").clicked() {
                 self.tab = Tab::Car;
                 self.focus();
             }
@@ -934,7 +1151,7 @@ impl App {
     fn part_details(&mut self, ui: &mut Ui, i: usize) {
         let car = self.car.clone();
         let p = &car.parts[i];
-        ui.label(RichText::new(p.system.label()).color(rgb(p.system.rgb())));
+        ui.label(RichText::new(p.system.label()).color(ink(self.system_rgb(p.system))));
         ui.label(RichText::new(&p.name).font(heading(23.)));
         ui.add_space(2.);
         self.toolbar(ui);
@@ -945,7 +1162,7 @@ impl App {
         ui.add_space(4.);
         egui::Grid::new("facts").num_columns(2).spacing(vec2(14., 5.)).show(ui, |ui| {
             let mut fact = |k: &str, v: String| {
-                ui.label(RichText::new(k).color(QUIET));
+                ui.label(RichText::new(k).color(pal().quiet));
                 ui.add(egui::Label::new(v).wrap());
                 ui.end_row();
             };
@@ -960,7 +1177,7 @@ impl App {
             }
         });
         if p.estimated {
-            ui.label(RichText::new("Position estimated. Check it on the car.").color(GOLD));
+            ui.label(RichText::new("Position estimated. Check it on the car.").color(pal().gold));
         }
 
         section(ui, "Progress");
@@ -969,7 +1186,7 @@ impl App {
             ui.spacing_mut().item_spacing = vec2(4., 4.);
             for s in Status::ALL {
                 let on = s == now;
-                let b = egui::Button::new(RichText::new(s.label()).color(if on { BACK } else { TEXT })).fill(if on { rgb(s.rgb()) } else { RAISED });
+                let b = egui::Button::new(RichText::new(s.label()).color(if on { INK } else { pal().text })).fill(if on { rgb(s.rgb()) } else { pal().raised });
                 if ui.add(b).clicked() {
                     self.set_status(i, s);
                 }
@@ -990,7 +1207,7 @@ impl App {
             for (j, kind) in joined {
                 if last != Some(kind) {
                     ui.add_space(4.);
-                    ui.label(RichText::new(kind.label()).size(12.5).color(rgb(kind.rgb())));
+                    ui.label(RichText::new(kind.label()).size(12.5).color(ink(kind.rgb())));
                     last = Some(kind);
                 }
                 self.part_row(ui, j, "");
@@ -1029,7 +1246,7 @@ impl App {
     fn wire_details(&mut self, ui: &mut Ui, w: usize) {
         let car = self.car.clone();
         let wire = &car.wires[w];
-        ui.label(RichText::new("Wire").color(rgb(System::Electrical.rgb())));
+        ui.label(RichText::new("Wire").color(ink(System::Electrical.rgb())));
         ui.label(RichText::new(cable_name(wire.code)).font(heading(23.)));
         cable(ui, wire.code, 150.);
         ui.add_space(2.);
@@ -1058,11 +1275,11 @@ impl App {
             self.go_to(Pick::Circuit(c));
         }
         ui.add_space(8.);
-        ui.label(RichText::new("Haynes Fig 10.50, page 213. The colour is the original Lucas code, so check it against a car that has been rewired. The route follows the harness drawing on page 217.").size(12.5).color(QUIET));
+        ui.label(RichText::new("Haynes Fig 10.50, page 213. The colour is the original Lucas code, so check it against a car that has been rewired. The route follows the harness drawing on page 217.").size(12.5).color(pal().quiet));
     }
 
     fn circuit_details(&mut self, ui: &mut Ui, c: usize) {
-        ui.label(RichText::new("Circuit").color(rgb(System::Electrical.rgb())));
+        ui.label(RichText::new("Circuit").color(ink(System::Electrical.rgb())));
         ui.label(RichText::new(CIRCUITS[c]).font(heading(23.)));
         self.toolbar(ui);
         let wires: Vec<usize> = (0..self.car.wires.len()).filter(|&w| self.car.wires[w].circuit == CIRCUITS[c]).collect();
@@ -1079,7 +1296,7 @@ impl App {
             self.part_row(ui, i, "");
         }
         ui.add_space(8.);
-        ui.label(RichText::new("The car is 12 volt with positive earth.").color(GOLD));
+        ui.label(RichText::new("The car is 12 volt with positive earth.").color(pal().gold));
     }
 
     fn inventory(&mut self, ui: &mut Ui) {
@@ -1103,66 +1320,69 @@ impl App {
             .filter(|&i| self.filter_system.is_none_or(|s| s == car.parts[i].system))
             .filter(|&i| self.filter_status.is_none_or(|s| s == self.store.status(&car.parts[i].id)))
             .collect();
-        ui.label(RichText::new(format!("{} of {} parts. Click one for its details, double click to see it on the car.", ids.len(), car.parts.len())).color(QUIET));
+        ui.label(RichText::new(format!("{} of {} parts. {}, double click to see it on the car.", ids.len(), car.parts.len(), if self.settings.right { "Click one for its details" } else { "Press R for the details panel" })).color(pal().quiet));
         if ids.is_empty() {
             ui.label("Nothing matches these filters.");
             return;
         }
         use egui_extras::{Column, TableBuilder};
-        let wide = ui.available_width();
-        TableBuilder::new(ui)
-            .id_salt("inventory")
-            .striped(true)
-            .sense(Sense::click())
-            .cell_layout(Layout::left_to_right(Align::Center))
-            .column(Column::exact(118.))
-            .column(Column::initial((wide * 0.24).max(150.)).resizable(true).clip(true))
-            .column(Column::initial(165.).resizable(true).clip(true))
-            .column(Column::exact(34.))
-            .column(Column::initial((wide * 0.24).max(120.)).resizable(true).clip(true))
-            .column(Column::exact(54.))
-            .column(Column::remainder().clip(true))
-            .header(26., |mut h| {
-                for t in ["Progress", "Part", "System", "Qty", "Where", "Haynes", "Notes"] {
-                    h.col(|ui| {
-                        ui.label(RichText::new(t).font(heading(14.)).color(QUIET));
-                    });
-                }
-            })
-            .body(|body| {
-                body.rows(27., ids.len(), |mut r| {
-                    let i = ids[r.index()];
-                    let p = &car.parts[i];
-                    r.set_selected(self.pick == Pick::Part(i));
-                    let text = |ui: &mut Ui, t: RichText| { ui.add(egui::Label::new(t).truncate().selectable(false)); };
-                    r.col(|ui| {
-                        let mut s = self.store.status(&p.id);
-                        let was = s;
-                        status_dot(ui, s);
-                        ui.spacing_mut().button_padding = vec2(4., 1.);
-                        egui::ComboBox::from_id_salt(i).width(84.).selected_text(s.label()).show_ui(ui, |ui| {
-                            for o in Status::ALL {
-                                ui.selectable_value(&mut s, o, o.label());
+        with_width(ui, 840., |ui, wide| {
+            // What the fixed columns leave, keeping at least 110 for the notes.
+            let share = ((wide - 529.) / 2.).min(wide * 0.24);
+            TableBuilder::new(ui)
+                .id_salt("inventory")
+                .striped(true)
+                .sense(Sense::click())
+                .cell_layout(Layout::left_to_right(Align::Center))
+                .column(Column::exact(118.))
+                .column(Column::initial(share).resizable(true).clip(true))
+                .column(Column::initial(165.).resizable(true).clip(true))
+                .column(Column::exact(34.))
+                .column(Column::initial(share).resizable(true).clip(true))
+                .column(Column::exact(54.))
+                .column(Column::remainder().clip(true))
+                .header(26., |mut h| {
+                    for t in ["Progress", "Part", "System", "Qty", "Where", "Haynes", "Notes"] {
+                        h.col(|ui| {
+                            ui.label(RichText::new(t).font(heading(14.)).color(pal().quiet));
+                        });
+                    }
+                })
+                .body(|body| {
+                    body.rows(27., ids.len(), |mut r| {
+                        let i = ids[r.index()];
+                        let p = &car.parts[i];
+                        r.set_selected(self.pick == Pick::Part(i));
+                        let text = |ui: &mut Ui, t: RichText| { ui.add(egui::Label::new(t).truncate().selectable(false)); };
+                        r.col(|ui| {
+                            let mut s = self.store.status(&p.id);
+                            let was = s;
+                            status_dot(ui, s);
+                            ui.spacing_mut().button_padding = vec2(4., 1.);
+                            egui::ComboBox::from_id_salt(i).width(84.).selected_text(s.label()).show_ui(ui, |ui| {
+                                for o in Status::ALL {
+                                    ui.selectable_value(&mut s, o, o.label());
+                                }
+                            });
+                            if s != was {
+                                self.set_status(i, s);
                             }
                         });
-                        if s != was {
-                            self.set_status(i, s);
+                        r.col(|ui| text(ui, RichText::new(&p.name)));
+                        r.col(|ui| text(ui, RichText::new(p.system.label()).color(ink(self.system_rgb(p.system)))));
+                        r.col(|ui| text(ui, RichText::new(p.qty.to_string())));
+                        r.col(|ui| text(ui, RichText::new(p.place()).color(pal().quiet)));
+                        r.col(|ui| text(ui, RichText::new(if p.page > 0 { format!("p {}", p.page) } else { String::new() }).color(pal().quiet)));
+                        r.col(|ui| text(ui, RichText::new(self.store.notes(&p.id).replace('\n', " ")).color(pal().quiet)));
+                        let resp = r.response();
+                        if resp.double_clicked() {
+                            self.go_to(Pick::Part(i));
+                        } else if resp.clicked() {
+                            self.select(Pick::Part(i));
                         }
                     });
-                    r.col(|ui| text(ui, RichText::new(&p.name)));
-                    r.col(|ui| text(ui, RichText::new(p.system.label()).color(rgb(p.system.rgb()))));
-                    r.col(|ui| text(ui, RichText::new(p.qty.to_string())));
-                    r.col(|ui| text(ui, RichText::new(p.place()).color(QUIET)));
-                    r.col(|ui| text(ui, RichText::new(if p.page > 0 { format!("p {}", p.page) } else { String::new() }).color(QUIET)));
-                    r.col(|ui| text(ui, RichText::new(self.store.notes(&p.id).replace('\n', " ")).color(QUIET)));
-                    let resp = r.response();
-                    if resp.double_clicked() {
-                        self.go_to(Pick::Part(i));
-                    } else if resp.clicked() {
-                        self.select(Pick::Part(i));
-                    }
                 });
-            });
+        });
     }
 
     fn wiring(&mut self, ui: &mut Ui) {
@@ -1179,7 +1399,7 @@ impl App {
             if let (Some(c), true) = (current, current.is_some() && ui.button("See it on the car").clicked()) {
                 self.go_to(Pick::Circuit(c));
             }
-            ui.label(RichText::new("12 volt, positive earth").color(GOLD));
+            ui.add(egui::Label::new(RichText::new("12 volt, positive earth").color(pal().gold)).extend());
         });
         if want != current {
             self.circuit = want;
@@ -1191,51 +1411,53 @@ impl App {
             .filter(|&w| want.is_none_or(|c| car.wires[w].circuit == CIRCUITS[c]))
             .filter(|&w| q.is_empty() || format!("{} {} {}", self.wire_name(w), cable_name(car.wires[w].code), car.wires[w].circuit).to_lowercase().contains(&q))
             .collect();
-        ui.label(RichText::new(format!("{} of {} wires, from Haynes Fig 10.50. Double click one to see it on the car.", ids.len(), car.wires.len())).color(QUIET));
+        ui.label(RichText::new(format!("{} of {} wires, from Haynes Fig 10.50. Double click one to see it on the car.", ids.len(), car.wires.len())).color(pal().quiet));
         if ids.is_empty() {
             ui.label("No wire matches your search.");
             return;
         }
         use egui_extras::{Column, TableBuilder};
-        let wide = ui.available_width();
-        TableBuilder::new(ui)
-            .id_salt("wiring")
-            .striped(true)
-            .sense(Sense::click())
-            .cell_layout(Layout::left_to_right(Align::Center))
-            .column(Column::exact(56.))
-            .column(Column::exact(38.))
-            .column(Column::initial(172.).resizable(true).clip(true))
-            .column(Column::initial((wide * 0.23).max(150.)).resizable(true).clip(true))
-            .column(Column::initial((wide * 0.23).max(150.)).resizable(true).clip(true))
-            .column(Column::remainder().clip(true))
-            .header(26., |mut h| {
-                for t in ["Cable", "Code", "Colour", "From", "To", "Notes"] {
-                    h.col(|ui| {
-                        ui.label(RichText::new(t).font(heading(14.)).color(QUIET));
-                    });
-                }
-            })
-            .body(|body| {
-                body.rows(27., ids.len(), |mut r| {
-                    let w = ids[r.index()];
-                    let wire = &car.wires[w];
-                    r.set_selected(self.pick == Pick::Wire(w));
-                    let text = |ui: &mut Ui, t: RichText| { ui.add(egui::Label::new(t).truncate().selectable(false)); };
-                    r.col(|ui| cable(ui, wire.code, 44.));
-                    r.col(|ui| text(ui, RichText::new(wire.code)));
-                    r.col(|ui| text(ui, RichText::new(cable_name(wire.code)).color(QUIET)));
-                    r.col(|ui| text(ui, RichText::new(self.end_name(&wire.from))));
-                    r.col(|ui| text(ui, RichText::new(self.end_name(&wire.to))));
-                    r.col(|ui| text(ui, RichText::new(wire.note).color(QUIET)));
-                    let resp = r.response();
-                    if resp.double_clicked() {
-                        self.go_to(Pick::Wire(w));
-                    } else if resp.clicked() {
-                        self.select(Pick::Wire(w));
+        with_width(ui, 760., |ui, wide| {
+            let share = ((wide - 426.) / 2.).min(wide * 0.23);
+            TableBuilder::new(ui)
+                .id_salt("wiring")
+                .striped(true)
+                .sense(Sense::click())
+                .cell_layout(Layout::left_to_right(Align::Center))
+                .column(Column::exact(56.))
+                .column(Column::exact(38.))
+                .column(Column::initial(172.).resizable(true).clip(true))
+                .column(Column::initial(share).resizable(true).clip(true))
+                .column(Column::initial(share).resizable(true).clip(true))
+                .column(Column::remainder().clip(true))
+                .header(26., |mut h| {
+                    for t in ["Cable", "Code", "Colour", "From", "To", "Notes"] {
+                        h.col(|ui| {
+                            ui.label(RichText::new(t).font(heading(14.)).color(pal().quiet));
+                        });
                     }
+                })
+                .body(|body| {
+                    body.rows(27., ids.len(), |mut r| {
+                        let w = ids[r.index()];
+                        let wire = &car.wires[w];
+                        r.set_selected(self.pick == Pick::Wire(w));
+                        let text = |ui: &mut Ui, t: RichText| { ui.add(egui::Label::new(t).truncate().selectable(false)); };
+                        r.col(|ui| cable(ui, wire.code, 44.));
+                        r.col(|ui| text(ui, RichText::new(wire.code)));
+                        r.col(|ui| text(ui, RichText::new(cable_name(wire.code)).color(pal().quiet)));
+                        r.col(|ui| text(ui, RichText::new(self.end_name(&wire.from))));
+                        r.col(|ui| text(ui, RichText::new(self.end_name(&wire.to))));
+                        r.col(|ui| text(ui, RichText::new(wire.note).color(pal().quiet)));
+                        let resp = r.response();
+                        if resp.double_clicked() {
+                            self.go_to(Pick::Wire(w));
+                        } else if resp.clicked() {
+                            self.select(Pick::Wire(w));
+                        }
+                    });
                 });
-            });
+        });
     }
 
     /// Carry out the parts of a command-line script that are not mouse or keyboard input.
@@ -1255,7 +1477,7 @@ impl App {
                 let status = if let Pick::Part(i) = self.pick { self.store.status(&self.car.parts[i].id).label() } else { "" };
                 println!(
                     "tab={:?} pick={:?} status={status:?} hover={:?} query={:?} yaw={:.0} pitch={:.0} dist={:.0} at={:.0} isolate={} wires={} hidden={}",
-                    self.tab, self.title(self.pick), self.title(self.hover), self.query, self.cam.yaw.to_degrees(), self.cam.pitch.to_degrees(),
+                    self.tab, self.pick_name(self.pick), self.pick_name(self.hover), self.query, self.cam.yaw.to_degrees(), self.cam.pitch.to_degrees(),
                     self.cam.dist, self.cam.target, self.isolate, self.wires, self.hidden.len()
                 );
             }
@@ -1277,39 +1499,75 @@ impl eframe::App for App {
         self.script.feed(raw);
     }
 
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, win: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.keys(&ctx);
+        self.retitle(&ctx);
         let was = self.hover;
-        let frame = |m: Margin| egui::Frame::NONE.fill(PANEL).inner_margin(m);
-        egui::Panel::top("top").exact_size(46.).frame(frame(Margin::symmetric(14, 0))).show(ui, |ui| self.top_bar(ui));
-        if let Some(p) = self.store.problem.clone() {
-            egui::Panel::top("problem").frame(egui::Frame::NONE.fill(Color32::from_rgb(92, 42, 30)).inner_margin(Margin::symmetric(14, 8))).show(ui, |ui| {
+        let frame = |m: Margin| egui::Frame::NONE.fill(pal().panel).inner_margin(m);
+        if matches!(self.page, Page::Ready) {
+            egui::Panel::top("top").exact_size(46.).frame(frame(Margin::symmetric(14, 0))).show(ui, |ui| self.top_bar(ui));
+        }
+        for n in 0..2 {
+            let problem = if n == 0 { &mut self.store.problem } else { &mut self.trouble_saving };
+            let Some(p) = problem.clone() else { continue };
+            egui::Panel::top(("problem", n)).frame(egui::Frame::NONE.fill(pal().alert).inner_margin(Margin::symmetric(14, 8))).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(p);
                     if ui.button("Dismiss").clicked() {
-                        self.store.problem = None;
+                        *problem = None;
                     }
                 });
             });
         }
-        // The tables have their own filters, so they get the full width.
-        if self.tab == Tab::Car {
-            egui::Panel::left("left").resizable(true).default_size(290.).size_range(220.0..=460.0).frame(frame(Margin::symmetric(10, 6))).show(ui, |ui| self.left(ui));
+        if !matches!(self.page, Page::Ready) {
+            egui::Panel::left("setup").resizable(false).exact_size(430.).frame(frame(Margin::symmetric(28, 24))).show(ui, |ui| {
+                if matches!(self.page, Page::Setup(_)) { self.setup(ui, win) } else { self.missing(ui, win) }
+            });
+            egui::CentralPanel::default().frame(egui::Frame::NONE.fill(pal().back)).show(ui, |ui| {
+                if matches!(self.page, Page::Ready) {
+                    // Setup has just closed. The car is drawn once the window has its usual layout.
+                    ctx.request_repaint();
+                    return;
+                }
+                let all = ui.max_rect();
+                self.viewport(ui);
+                self.signature(ui, all);
+            });
+            self.follow_script(&ctx);
+            return;
         }
-        egui::Panel::right("right").resizable(true).default_size(340.).size_range(270.0..=520.0).frame(frame(Margin::symmetric(14, 6))).show(ui, |ui| self.right(ui));
+        // Leave most of a small window, or one with large text, to the car.
+        let small = ui.available_width() < 900.;
+        // The tables have their own filters, so they get the full width.
+        // However wide the panels are dragged, the middle keeps enough room for its buttons.
+        let middle = if self.tab == Tab::Car { 340. } else { 480. };
+        let most = |left: f32, least: f32, limit: f32| (left - middle).clamp(least, limit);
+        if self.tab == Tab::Car && self.settings.left {
+            let room = ui.available_width() - if self.settings.right { self.right_width } else { 0. };
+            egui::Panel::left(("left", small)).resizable(true).default_size(if small { 215. } else { 290. }).size_range(200.0..=most(room, 200., 460.)).frame(frame(Margin::symmetric(10, 6))).show(ui, |ui| self.left(ui));
+        }
+        if self.settings.right {
+            let wide = most(ui.available_width(), 250., 520.);
+            self.right_width = egui::Panel::right(("right", small)).resizable(true).default_size(if small { 265. } else { 340. }).size_range(250.0..=wide).frame(frame(Margin::symmetric(14, 6))).show(ui, |ui| self.right(ui)).response.rect.width();
+        }
         match self.tab {
             Tab::Car => {
-                egui::CentralPanel::default().frame(egui::Frame::NONE.fill(BACK)).show(ui, |ui| self.viewport(ui));
+                egui::CentralPanel::default().frame(egui::Frame::NONE.fill(pal().back)).show(ui, |ui| self.viewport(ui));
             }
             t => {
-                egui::CentralPanel::default().frame(egui::Frame::NONE.fill(BACK).inner_margin(Margin::same(14))).show(ui, |ui| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE.fill(pal().back).inner_margin(Margin::same(14))).show(ui, |ui| {
                     if t == Tab::Inventory { self.inventory(ui) } else { self.wiring(ui) }
                 });
             }
         }
         if was != self.hover {
             ctx.request_repaint();
+        }
+        self.preferences(&ctx, win);
+        // Someone may have worked on the same car from another PC while this window was behind.
+        if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true)))) && self.store.refresh() {
+            self.restyle(&ctx);
         }
         // Save shortly after typing stops, without waiting for the window to close.
         if let Some(t) = self.changed {
@@ -1322,6 +1580,10 @@ impl eframe::App for App {
             }
         }
         self.follow_script(&ctx);
+    }
+
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        pal().panel.to_normalized_gamma_f32()
     }
 
     fn on_exit(&mut self, _: Option<&glow::Context>) {

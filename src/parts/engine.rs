@@ -140,7 +140,7 @@ fn top_end(car: &mut Car) {
         Mesh::lathe(v(250., 846., 0.), Vec3::X, &[(0., 52.), (10., 52.), (16., 40.), (34., 34.)]) + Mesh::pipe(&[v(280., 846., 0.), v(300., 860., 20.), v(300., 905., 45.)], 13.)));
     car.add(e, p("breather_pipe", "Breather pipe", "Fig 1.7 (59)", 34,
         "Flexible pipe from the breather housing to the air intake.",
-        Mesh::pipe(&[v(300., 905., 45.), v(285., 948., 70.), v(190., 950., 190.), v(110., 925., 300.)], 12.)));
+        Mesh::pipe(&[v(300., 905., 45.), v(285., 938., 70.), v(190., 941., 190.), v(110., 925., 300.)], 12.)));
     car.add(e, p("oil_filler", "Oil filler cap", "Fig 1.7 (48)", 34,
         "On the exhaust camshaft cover, with a fibre washer.", Mesh::cyl(v(160., 930., -CAM_Z), v(160., 950., -CAM_Z), 28.)));
     car.add(e, p("spark_plugs", "Spark plugs", "Chapter 1 specifications", 18,

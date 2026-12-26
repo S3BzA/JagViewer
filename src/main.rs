@@ -8,9 +8,12 @@ mod model;
 mod parts;
 mod render;
 mod script;
+mod sculpt;
+mod settings;
 mod store;
 #[cfg(test)]
 mod tests;
+mod theme;
 
 use eframe::egui;
 
@@ -50,8 +53,11 @@ fn main() -> eframe::Result {
             other => eprintln!("Unknown option {other}"),
         }
     }
+    // Larger text gets a larger window to go with it.
+    let zoom = settings::Settings::load(&settings::Settings::file()).0.size as f32 / 100.;
+    let size = size.map(|v| v * zoom);
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("JagViewer - Jaguar Mk 1 3.4").with_inner_size(size).with_min_inner_size([940., 600.]).with_icon(icon()),
+        viewport: egui::ViewportBuilder::default().with_title("JagViewer").with_inner_size(size).with_min_inner_size([940. * zoom, 600.]).with_icon(icon()),
         depth_buffer: 24,
         centered: true,
         ..Default::default()

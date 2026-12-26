@@ -155,9 +155,14 @@ fn accessories(car: &mut Car) {
     car.add(E, p("wiper_rack", "Wiper cable rack and tube", "Ch 10, section 24", 203, "Flexible rack inside a tube, driving both wheelboxes. No bend tighter than 9 in radius. The path is estimated.",
         Mesh::pipe(&[v(-400., 826., 580.), v(-560., 900., 640.), v(-690., 950., 560.), v(-712., 965., 330.), v(-690., 975., 0.), v(-712., 965., -330.), v(-712., 965., -380.)], 6.)).est());
     car.pair(E, p("wheelbox", "Wiper wheelbox", "Fig 10.28", 204, "Behind the facia panel. The large outside nut, spacer and rubber seal come off first.",
-        Mesh::block(v(-712., 965., 330.), v(44., 34., 80.)) + Mesh::cyl(v(-712., 965., 330.), v(-722., 1012., 330.), 9.)));
+        Mesh::block(v(-712., 965., 330.), v(44., 34., 80.)) + Mesh::cyl(v(-712., 965., 330.), v(-704., 1058., 330.), 9.)));
     car.pair(E, p("wiper_arm", "Wiper arm and blade", "Ch 10, section 24", 203, "Press the catch and pull the arm off its spindle. The Mk 1 fitting pressure on the glass depends on the spring type: 4.5 to 7.5 oz.",
-        Mesh::pipe(&[v(-722., 1014., 330.), v(-745., 1050., 230.), v(-764., 1080., 130.)], 5.) + Mesh::pipe(&[v(-720., 1046., 268.), v(-764., 1082., 130.), v(-796., 1118., -10.)], 4.)).est());
+        {
+            // Laid on the outside of the glass: `z` across the car, `t` up the screen.
+            let on = |z: f32, t: f32, off: f32| super::body::screen(0.5 + z / (1380. - 356. * t), t) + v(0.73, 0.68, 0.) * off;
+            Mesh::pipe(&[v(-704., 1058., 330.), on(230., 0.09, 20.), on(130., 0.14, 16.)], 5.)
+                + Mesh::pipe(&[on(268., 0.08, 9.), on(130., 0.14, 9.), on(-5., 0.2, 9.)], 4.)
+        }).est());
     car.add(E, p("washer_bottle", "Windscreen washer bottle", "Fig 10.37", 206, "Vacuum operated on early cars, electric on later ones. Remove it for better access to the servo. The Mk 1 wiring diagram shows no washer motor.",
         Mesh::cyl(v(-60., 690., 545.), v(-60., 840., 545.), 48.)).est());
     car.add(E, p("tank_unit", "Petrol tank unit", "Fig 3.1", 74, "Float and sender in the top of the tank, reached under the boot floor. Second contact works the reserve light.",
