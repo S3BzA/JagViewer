@@ -1,11 +1,22 @@
 # JagViewer
 
 A 3D wireframe of the Jaguar Mk 1 3.4 litre saloon: 366 parts, what each one joins, and
-110 wires in their original colours. Set up for right-hand drive, manual gearbox with
-overdrive, disc brakes and wire wheels.
+110 wires in their original colours. It was made to help with a restoration. It is set up for
+right-hand drive, manual gearbox with overdrive, disc brakes and wire wheels.
 
-Run `dist\JagViewer.exe`. It is a single file and can be copied to another
-Windows 10 or 11 PC. It needs a graphics driver with OpenGL 3.3.
+![The whole car in see-through view, with each system in its own colour](docs/devlog/cover.jpg)
+
+## Getting it
+
+1. Download `JagViewer.zip` from the [latest release](https://github.com/S3BzA/JagViewer/releases/latest).
+2. Right-click it and choose Extract All.
+3. Open the folder and double-click `JagViewer`.
+
+There is nothing to install. It needs Windows 10 or 11 and a graphics driver with OpenGL 3.3.
+Windows may warn you the first time, because the program is not signed. If you downloaded it from
+the page above, click More info, then Run anyway.
+
+The zip has a two-page guide. The release also has a development log, which tells how it was made.
 
 ## Using it
 
@@ -15,6 +26,10 @@ Windows 10 or 11 PC. It needs a graphics driver with OpenGL 3.3.
 - **Make more room:** hide or show the side panels with the buttons in the top corners, or press L and R.
 - **Track the restoration:** set each part to Removed, On order, Refurbished or Fitted, and add notes.
   "Colour by progress" shows it on the car.
+
+| The water pump and what it joins | The flasher circuit |
+| --- | --- |
+| ![The water pump in orange, with the parts it joins in gold](docs/part.png) | ![The flasher circuit in its original cable colours](docs/wire.png) |
 
 ## Making it yours
 
@@ -53,10 +68,24 @@ including a Windows SDK.
 
 `docs/guide.html` is the source of the PDF guide, and `docs/devlog.html` of the development log, which
 tells how the parts list and model were built. Print them to PDF from Edge or Chrome.
-The finished exe, the shared zip and the scanned Haynes manual are not in the repository.
+The finished program is on the releases page and not in the repository.
 
 Setup is in `src/app/setup.rs`, Preferences in `src/app/prefs.rs`, colours in `src/theme.rs` and
 saving in `src/store.rs`. The parts are in `src/parts`: one entry per part in `body.rs`, `engine.rs`, `running.rs`
 and `electrical.rs`, the joins in `links.rs`, and the wires in `wiring.rs`.
 `src/script.rs` replays clicks and typing for checking the program. Set `JAGUAR_DATA_DIR`
 to keep test progress and settings away from the real ones.
+
+## Credits and licence
+
+The idea, the direction and the workshop manual were mine. Claude, the AI made by Anthropic, worked
+out the parts and shapes and wrote the code and tests. The development log says who did what.
+
+The code is under the [MIT licence](LICENSE). The libraries it uses are listed in
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+
+Part names, figure numbers and page numbers refer to the Haynes workshop manual for the Jaguar saloons.
+The manual is copyrighted, so none of its pages or drawings are here. You will need your own copy.
+
+Jaguar and the leaping jaguar are trademarks of their owner. This is a private project and is not
+connected with Jaguar, Haynes or Anthropic.

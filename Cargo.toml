@@ -1,8 +1,11 @@
 [package]
 name = "jagviewer"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2024"
 description = "3D parts and wiring guide for the Jaguar 3.4 litre Mk 1"
+license = "MIT"
+repository = "https://github.com/S3BzA/JagViewer"
+publish = false
 
 [[bin]]
 name = "JagViewer"
