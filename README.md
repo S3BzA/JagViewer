@@ -76,6 +76,11 @@ and `electrical.rs`, the joins in `links.rs`, and the wires in `wiring.rs`.
 `src/script.rs` replays clicks and typing for checking the program. Set `JAGUAR_DATA_DIR`
 to keep test progress and settings away from the real ones.
 
+## Taking a copy
+
+This is here for others to see and use. You are welcome to download the program, or to copy the code and
+change it for yourself. I am not taking issues, requests or contributions, so those are turned off.
+
 ## Credits and licence
 
 The idea, the direction and the workshop manual were mine. Claude, the AI made by Anthropic, worked
